@@ -14,17 +14,24 @@ import pyttsx3
 
 from pathlib import Path
 from rapidfuzz import fuzz
-
 from PySide6.QtCore import (
-    Qt, QTimer, QObject, Signal, QPropertyAnimation,
-    QEasingCurve, QRect, QLockFile
+    Qt, QTimer, QObject, Signal, QLockFile, QUrl, QRectF, QSize
 )
 from PySide6.QtGui import (
-    QPainter, QColor, QPixmap, QFont, QRadialGradient, QPen
+    QColor, QPixmap, QPainter, QRadialGradient, QPainterPath, QPen, QRegion
 )
 from PySide6.QtWidgets import (
-    QApplication, QWidget, QMessageBox
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout,
+    QScrollArea, QLabel, QPushButton, QFrame, QSizePolicy,
+    QGraphicsDropShadowEffect
 )
+
+try:
+    from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
+    from PySide6.QtMultimediaWidgets import QVideoWidget
+    HAS_MULTIMEDIA = True
+except ImportError:
+    HAS_MULTIMEDIA = False
 
 logging.basicConfig(
     level=logging.INFO,
@@ -32,12 +39,13 @@ logging.basicConfig(
 )
 logger = logging.getLogger("Nubi")
 
-GAPGPT_API_KEY = os.environ.get("GAPGPT_API_KEY", "")
+GAPGPT_API_KEY = ""
 GAPGPT_CHAT_URL = "https://api.gapgpt.app/v1/chat/completions"
 GAPGPT_MODEL = "gpt-4o"
 
 BASE_DIR = Path(__file__).resolve().parent
 CLOUD_IMAGE = BASE_DIR / "nubi_cloud.png"
+ORB_VIDEO = BASE_DIR / "nubi_orb.mp4"
 
 DESKTOP_PATH = os.path.join(os.path.expanduser("~"), "Desktop")
 
@@ -47,6 +55,23 @@ WELCOME_MESSAGE = "Hi Mahan, how can I help you?"
 MAX_HISTORY_MESSAGES = 10
 
 HOTKEY_COMBINATION = "ctrl+alt+l"
+
+PANEL_WIDTH = 400
+PANEL_MARGIN = 16
+
+# ============================================================
+# COLOR PALETTE
+# ============================================================
+
+PAPER = "#e9e5dc"
+PAPER_DEEP = "#ddd7cb"
+INK = "#20211e"
+MUTED = "#77766f"
+LINE = "rgba(32, 33, 30, 0.19)"
+
+FONT_SERIF = "Georgia"
+FONT_SANS = "Manrope"
+FONT_MONO = "DM Mono"
 
 DEFAULT_APPS = {
     "notepad": "notepad.exe",
@@ -72,7 +97,6 @@ def find_app_path(app_name: str):
         os.path.expandvars(r"%ProgramData%\Microsoft\Windows\Start Menu\Programs"),
         os.path.expandvars(r"%AppData%\Microsoft\Windows\Start Menu\Programs"),
     ]
-
     for base_path in start_menu_paths:
         if not os.path.exists(base_path):
             continue
@@ -87,7 +111,6 @@ def find_app_path(app_name: str):
         os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
         os.path.expandvars(r"%LocalAppData%\Programs"),
     ]
-
     for base_path in program_files:
         if not os.path.exists(base_path):
             continue
@@ -114,7 +137,7 @@ def open_windows_app(app_name: str) -> str:
             else:
                 os.startfile(path)
             return f"Opening {app_name}."
-        except Exception as e:
+        except Exception:
             logger.exception("Failed to open app")
             return f"Found {app_name} but failed to open it."
     try:
@@ -155,7 +178,7 @@ def create_file_or_folder(action_type: str, name: str, content: str = "") -> str
             return f"Created file '{name}' on your Desktop."
 
         return "Unknown action."
-    except Exception as e:
+    except Exception:
         logger.exception("Failed to create file/folder")
         return f"Failed to create {name}."
 
@@ -220,10 +243,7 @@ def _tts_worker():
 
     while True:
         with tts_queue_lock:
-            if not tts_queue:
-                text = None
-            else:
-                text = tts_queue.pop(0)
+            text = tts_queue.pop(0) if tts_queue else None
         if text is None:
             threading.Event().wait(0.1)
             continue
@@ -265,7 +285,7 @@ def ask_gapgpt(user_text: str) -> str:
     }
 
     last_error = None
-    for attempt in range(2):
+    for _ in range(2):
         try:
             response = requests.post(
                 GAPGPT_CHAT_URL, headers=headers, json=payload, timeout=60
@@ -307,24 +327,17 @@ def process_ai_response(user_text: str) -> str:
         return raw_response
 
     action = cmd.get("action")
-
     try:
         if action == "open_app":
             return open_windows_app(cmd.get("app_name", ""))
-
         if action == "create_file":
             return create_file_or_folder(
-                "create_file",
-                cmd.get("name", ""),
-                cmd.get("content", ""),
+                "create_file", cmd.get("name", ""), cmd.get("content", "")
             )
-
         if action == "create_folder":
             return create_file_or_folder("create_folder", cmd.get("name", ""))
-
         if action == "shutdown":
             return shutdown_computer()
-
         if action == "cancel_shutdown":
             return cancel_shutdown()
     except Exception:
@@ -370,14 +383,216 @@ def recognize_audio(recognizer, audio):
     return recognizer.recognize_google(audio, language="en-US")
 
 
-class Bridge(QObject):
-    wake = Signal()
-    answer = Signal(str)
-    status = Signal(str)
-    confirm_shutdown = Signal()
+# ============================================================
+# SIRI ORB
+# ============================================================
+
+class SiriOrb(QWidget):
+    def __init__(self, video_path: str = "", size: int = 48, parent=None):
+        super().__init__(parent)
+        self._size = size
+        self._state = "idle"
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+        self._has_video = False
+        self._phase = 0.0
+        self._video_widget = None
+        self._player = None
+        self._audio = None
+
+        if HAS_MULTIMEDIA and video_path and os.path.exists(video_path):
+            self._init_video(video_path)
+
+        self._anim_timer = QTimer(self)
+        self._anim_timer.timeout.connect(self._tick)
+        self._anim_timer.start(50)
+
+    def _init_video(self, path: str):
+        try:
+            self._player = QMediaPlayer(self)
+            self._audio = QAudioOutput(self)
+            self._audio.setMuted(True)
+            self._player.setAudioOutput(self._audio)
+
+            self._video_widget = QVideoWidget(self)
+            self._video_widget.setGeometry(0, 0, self._size, self._size)
+            self._video_widget.setAttribute(
+                Qt.WidgetAttribute.WA_TranslucentBackground
+            )
+            self._video_widget.setStyleSheet("background: transparent;")
+            self._apply_circular_mask()
+            self._video_widget.hide()
+
+            self._player.setVideoOutput(self._video_widget)
+            self._player.setSource(QUrl.fromLocalFile(path))
+            self._player.setLoops(QMediaPlayer.Loops.Infinite)
+
+            self._player.mediaStatusChanged.connect(self._on_status)
+            self._player.errorOccurred.connect(self._on_error)
+            self._player.play()
+        except Exception:
+            logger.exception("Failed to init video orb")
+            self._has_video = False
+
+    def _apply_circular_mask(self):
+        if self._video_widget:
+            self._video_widget.setMask(
+                QRegion(0, 0, self._size, self._size, QRegion.RegionType.Ellipse)
+            )
+
+    def _on_status(self, status):
+        if status in (
+            QMediaPlayer.MediaStatus.LoadedMedia,
+            QMediaPlayer.MediaStatus.BufferedMedia,
+        ):
+            self._has_video = True
+            if self._video_widget:
+                self._video_widget.show()
+                self._video_widget.raise_()
+            self.update()
+
+    def _on_error(self, *_):
+        logger.warning("Video orb failed, falling back to painted circle")
+        self._has_video = False
+        if self._video_widget:
+            self._video_widget.hide()
+        self.update()
+
+    def _tick(self):
+        self._phase += 0.08
+        if self._phase > 1000:
+            self._phase = 0
+        if not self._has_video:
+            self.update()
+
+    def set_state(self, state: str):
+        self._state = state
+        if state == "listening":
+            self._anim_timer.setInterval(16)
+        elif state == "thinking":
+            self._anim_timer.setInterval(33)
+        else:
+            self._anim_timer.setInterval(50)
+        self.update()
+
+    def sizeHint(self):
+        return QSize(self._size, self._size)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        rect = QRectF(0, 0, self._size, self._size)
+
+        if self._has_video:
+            pen = QPen(QColor(32, 33, 30, 60))
+            pen.setWidth(1)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(rect.adjusted(0.5, 0.5, -0.5, -0.5))
+            painter.end()
+            return
+
+        cx, cy = self._size / 2, self._size / 2
+        radius = self._size / 2 - 2
+        pulse = 0.85 + 0.15 * math.sin(self._phase)
+        glow_radius = radius * pulse
+
+        grad = QRadialGradient(cx, cy, glow_radius)
+        if self._state == "thinking":
+            grad.setColorAt(0.0, QColor(155, 75, 255, 230))
+            grad.setColorAt(0.55, QColor(120, 60, 200, 200))
+            grad.setColorAt(0.9, QColor(221, 215, 203, 180))
+        elif self._state == "listening":
+            grad.setColorAt(0.0, QColor(0, 145, 255, 230))
+            grad.setColorAt(0.55, QColor(0, 100, 200, 200))
+            grad.setColorAt(0.9, QColor(221, 215, 203, 180))
+        else:
+            grad.setColorAt(0.0, QColor(32, 33, 30, 230))
+            grad.setColorAt(0.55, QColor(60, 62, 56, 200))
+            grad.setColorAt(0.9, QColor(221, 215, 203, 180))
+        grad.setColorAt(1.0, QColor(233, 229, 220, 0))
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(grad)
+        painter.drawEllipse(rect)
+
+        angle = self._phase * 1.4
+        px = cx + math.cos(angle) * (radius * 0.55)
+        py = cy + math.sin(angle) * (radius * 0.55)
+        dot_grad = QRadialGradient(px, py, radius * 0.35)
+        dot_grad.setColorAt(0.0, QColor(255, 255, 255, 220))
+        dot_grad.setColorAt(1.0, QColor(255, 255, 255, 0))
+        painter.setBrush(dot_grad)
+        painter.drawEllipse(
+            QRectF(px - radius * 0.35, py - radius * 0.35,
+                   radius * 0.7, radius * 0.7)
+        )
+
+        pen = QPen(QColor(32, 33, 30, 50))
+        pen.setWidth(1)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(rect.adjusted(0.5, 0.5, -0.5, -0.5))
+        painter.end()
 
 
-class Nubi(QWidget):
+# ============================================================
+# MESSAGE BUBBLE
+# ============================================================
+
+class MessageBubble(QFrame):
+    def __init__(self, text: str, role: str = "ai", parent=None):
+        super().__init__(parent)
+
+        if role == "user":
+            bg = INK
+            text_color = PAPER
+            radius = "14px 14px 4px 14px"
+            border = f"1px solid {INK}"
+        elif role == "error":
+            bg = "#8a3a2a"
+            text_color = PAPER
+            radius = "14px 14px 14px 4px"
+            border = "1px solid #6e2d20"
+        else:
+            bg = PAPER_DEEP
+            text_color = INK
+            radius = "14px 14px 14px 4px"
+            border = f"1px solid {LINE}"
+
+        self.setStyleSheet(f"""
+            QFrame {{
+                background-color: {bg};
+                border-radius: {radius};
+                border: {border};
+                padding: 10px 14px;
+            }}
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        label = QLabel(text)
+        label.setWordWrap(True)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        label.setStyleSheet(
+            f"color: {text_color};"
+            f"font-family: '{FONT_SANS}', '{FONT_SERIF}', sans-serif;"
+            f"font-size: 14px;"
+            f"background: transparent;"
+        )
+        label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        layout.addWidget(label)
+
+
+# ============================================================
+# CHAT WINDOW
+# ============================================================
+
+class NubiChatWindow(QWidget):
     def __init__(self):
         super().__init__()
 
@@ -388,221 +603,234 @@ class Nubi(QWidget):
             | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
-        self.cloud = QPixmap(str(CLOUD_IMAGE))
-        self.cloud_size = 140
-        self.bottom_margin = 120
-
-        self.phase = 0.0
-        self.visible_animation = False
-        self.state = "idle"
-
-        self.message = WELCOME_MESSAGE
-        self.typed_text = ""
-        self.char_index = 0
-
-        self.animation_timer = QTimer(self)
-        self.animation_timer.timeout.connect(self.animate)
-        self.animation_timer.start(16)
-
-        self.type_timer = QTimer(self)
-        self.type_timer.timeout.connect(self.type_next_character)
-
-        self.close_timer = QTimer(self)
-        self.close_timer.setSingleShot(True)
-        self.close_timer.timeout.connect(self.hide_nubi)
-
-        self.fade = QPropertyAnimation(self, b"windowOpacity")
-        self.fade.setDuration(450)
-        self.fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.fade.finished.connect(self.fade_finished)
-
+        self._setup_ui()
+        self._position_panel()
         self.hide()
 
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.hide_nubi()
+    def _setup_ui(self):
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        self.container = QFrame(self)
+        self.container.setObjectName("container")
+        self.container.setStyleSheet(f"""
+            #container {{
+                background-color: {PAPER};
+                border-radius: 18px;
+                border: 1px solid {LINE};
+            }}
+        """)
+
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(40)
+        shadow.setColor(QColor(32, 33, 30, 60))
+        shadow.setOffset(0, 8)
+        self.container.setGraphicsEffect(shadow)
+
+        outer.addWidget(self.container)
+
+        inner = QVBoxLayout(self.container)
+        inner.setContentsMargins(14, 14, 14, 14)
+        inner.setSpacing(10)
+
+        # header
+        header = QHBoxLayout()
+        header.setContentsMargins(4, 0, 4, 0)
+
+        self.orb = SiriOrb(
+            str(ORB_VIDEO) if ORB_VIDEO.exists() else "",
+            size=48,
+        )
+
+        title = QLabel("Nubi")
+        title.setStyleSheet(
+            f"color: {INK};"
+            f"font-family: '{FONT_SERIF}', serif;"
+            f"font-size: 18px;"
+            f"font-weight: 600;"
+            f"letter-spacing: 0.3px;"
+        )
+
+        self.status_label = QLabel("ready")
+        self.status_label.setStyleSheet(
+            f"color: {MUTED};"
+            f"font-family: '{FONT_MONO}', monospace;"
+            f"font-size: 11px;"
+            f"letter-spacing: 0.5px;"
+        )
+
+        close_btn = QPushButton("✕")
+        close_btn.setFixedSize(26, 26)
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: transparent;
+                color: {MUTED};
+                border: 1px solid {LINE};
+                border-radius: 13px;
+                font-size: 13px;
+            }}
+            QPushButton:hover {{
+                background: {INK};
+                color: {PAPER};
+                border-color: {INK};
+            }}
+        """)
+        close_btn.clicked.connect(self.hide_panel)
+
+        header.addWidget(self.orb)
+        header.addSpacing(8)
+        header.addWidget(title)
+        header.addSpacing(8)
+        header.addWidget(self.status_label)
+        header.addStretch()
+        header.addWidget(close_btn)
+        inner.addLayout(header)
+
+        divider = QFrame()
+        divider.setFixedHeight(1)
+        divider.setStyleSheet(f"background-color: {LINE}; border: none;")
+        inner.addWidget(divider)
+
+        # scroll area
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setStyleSheet(f"""
+            QScrollArea {{ background: transparent; }}
+            QScrollBar:vertical {{
+                background: transparent;
+                width: 6px;
+                margin: 0;
+            }}
+            QScrollBar::handle:vertical {{
+                background: {LINE};
+                border-radius: 3px;
+                min-height: 20px;
+            }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+                height: 0;
+            }}
+        """)
+
+        self.messages_container = QWidget()
+        self.messages_container.setStyleSheet("background: transparent;")
+        self.messages_layout = QVBoxLayout(self.messages_container)
+        self.messages_layout.setContentsMargins(2, 2, 2, 2)
+        self.messages_layout.setSpacing(10)
+        self.messages_layout.addStretch()
+
+        self.scroll.setWidget(self.messages_container)
+        inner.addWidget(self.scroll, 1)
+
+        # typing indicator
+        self.typing_label = QLabel("●")
+        self.typing_label.setStyleSheet(
+            f"color: {MUTED};"
+            f"font-family: '{FONT_MONO}', monospace;"
+            f"font-size: 12px;"
+            f"padding-left: 6px;"
+        )
+        self.typing_label.hide()
+        inner.addWidget(self.typing_label)
+
+        self._typing_timer = QTimer(self)
+        self._typing_timer.timeout.connect(self._animate_typing)
+        self._typing_dots = 0
+
+    def _position_panel(self):
+        screen = QApplication.primaryScreen().availableGeometry()
+        height = screen.height() - PANEL_MARGIN * 2
+        self.setGeometry(
+            screen.left() + PANEL_MARGIN,
+            screen.top() + PANEL_MARGIN,
+            PANEL_WIDTH,
+            height,
+        )
+
+    def _animate_typing(self):
+        self._typing_dots = (self._typing_dots + 1) % 3
+        self.typing_label.setText("● " * (self._typing_dots + 1))
+
+    def show_panel(self):
+        self._position_panel()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.scroll.verticalScrollBar().setValue(
+            self.scroll.verticalScrollBar().maximum()
+        )
+
+    def hide_panel(self):
+        self.hide()
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
-            self.hide_nubi()
+            self.hide_panel()
             return
         super().keyPressEvent(event)
 
-    def set_message(self, message):
-        self.message = str(message)
-        self.typed_text = ""
-        self.char_index = 0
-        self.type_timer.start(22)
-        self.update()
+    def set_status(self, status: str):
+        self.status_label.setText(status)
+        self.orb.set_state(status)
 
-    def show_nubi(self):
-        self.close_timer.stop()
-        self.visible_animation = True
-        self.state = "listening"
-
-        self.fade.stop()
-        self.setWindowOpacity(0.0)
-
-        screen = QApplication.primaryScreen().geometry()
-        self.setGeometry(screen)
-        self.showFullScreen()
-        self.raise_()
-        self.activateWindow()
-        self.setFocus()
-
-        self.set_message(WELCOME_MESSAGE)
-
-        self.fade.setStartValue(0.0)
-        self.fade.setEndValue(1.0)
-        self.fade.start()
-
-        self.close_timer.start(60000)
-        self.update()
-
-    def set_status(self, status):
-        self.state = status
-        if status == "listening":
-            if not self.visible_animation:
-                self.show_nubi()
-        elif status == "thinking":
-            self.close_timer.stop()
-            self.visible_animation = True
-            if not self.isVisible():
-                self.setWindowOpacity(1.0)
-                self.showFullScreen()
-            self.raise_()
-            self.activateWindow()
-            self.setFocus()
-            self.set_message("Thinking...")
-        self.update()
-
-    def show_answer(self, answer):
-        self.close_timer.stop()
-        self.visible_animation = True
-        self.state = "answer"
-
-        if not self.isVisible():
-            self.setWindowOpacity(1.0)
-            self.showFullScreen()
-
-        self.raise_()
-        self.activateWindow()
-        self.setFocus()
-
-        self.set_message(answer)
-        self.close_timer.start(45000)
-        self.update()
-
-    def hide_nubi(self):
-        if not self.isVisible():
-            return
-        self.type_timer.stop()
-        self.visible_animation = False
-        self.state = "idle"
-        self.fade.stop()
-        self.fade.setStartValue(self.windowOpacity())
-        self.fade.setEndValue(0.0)
-        self.fade.start()
-
-    def fade_finished(self):
-        if not self.visible_animation:
-            self.hide()
-
-    def type_next_character(self):
-        if self.char_index < len(self.message):
-            self.char_index += 1
-            self.typed_text = self.message[:self.char_index]
-            self.update()
+    def add_message(self, text: str, role: str = "ai"):
+        bubble = MessageBubble(text, role)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        if role == "user":
+            row.addStretch()
+            row.addWidget(bubble)
         else:
-            self.type_timer.stop()
+            row.addWidget(bubble)
+            row.addStretch()
+        self.messages_layout.insertLayout(self.messages_layout.count() - 1, row)
+        QTimer.singleShot(0, self._scroll_to_bottom)
 
-    def animate(self):
-        self.phase += 0.045
-        if self.phase > 1000:
-            self.phase = 0
-        if self.visible_animation:
-            self.update()
+    def _scroll_to_bottom(self):
+        bar = self.scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
 
-    def paintEvent(self, event):
-        if not self.visible_animation:
-            return
+    def show_typing(self):
+        self.typing_label.show()
+        self._typing_dots = 0
+        self._typing_timer.start(400)
 
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    def hide_typing(self):
+        self._typing_timer.stop()
+        self.typing_label.hide()
 
-        width = self.width()
-        height = self.height()
+    def clear_messages(self):
+        while self.messages_layout.count() > 1:
+            item = self.messages_layout.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+            else:
+                sub = item.layout()
+                if sub:
+                    while sub.count():
+                        child = sub.takeAt(0)
+                        cw = child.widget()
+                        if cw:
+                            cw.deleteLater()
 
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 160))
-        painter.drawRect(0, 0, width, height)
 
-        center_x = width / 2
-        char_center_y = height - self.bottom_margin
+# ============================================================
+# BRIDGE
+# ============================================================
 
-        floating = math.sin(self.phase) * 6
-        size = self.cloud_size
-        x = int(center_x - size / 2)
-        y = int(char_center_y - size / 2 + floating)
-
-        if self.state == "thinking":
-            glow_color = QColor(155, 75, 255)
-        elif self.state == "answer":
-            glow_color = QColor(0, 205, 255)
-        else:
-            glow_color = QColor(0, 145, 255)
-
-        glow = QRadialGradient(center_x, char_center_y, size * 1.2)
-        glow.setColorAt(0.0, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 120))
-        glow.setColorAt(0.5, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 30))
-        glow.setColorAt(1.0, QColor(0, 0, 0, 0))
-        painter.setBrush(glow)
-        painter.drawEllipse(
-            int(center_x - size * 1.2),
-            int(char_center_y - size * 1.2),
-            size * 2.4,
-            size * 2.4,
-        )
-
-        for index in range(4):
-            ring_phase = (self.phase * 0.8 + index * 1.5) % (math.pi * 2)
-            progress = ring_phase / (math.pi * 2)
-            ring_size = size * (1.0 + progress * 0.7)
-            alpha = int(100 * (1 - progress))
-            pen = QPen(QColor(glow_color.red(), glow_color.green(), glow_color.blue(), alpha))
-            pen.setWidth(2)
-            painter.setPen(pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawEllipse(
-                int(center_x - ring_size / 2),
-                int(char_center_y - ring_size / 2),
-                int(ring_size),
-                int(ring_size),
-            )
-
-        painter.setPen(Qt.PenStyle.NoPen)
-        if not self.cloud.isNull():
-            painter.drawPixmap(x, y, size, size, self.cloud)
-
-        painter.setPen(QColor(255, 255, 255))
-        painter.setFont(QFont("Segoe UI", 16, QFont.Weight.Medium))
-
-        display_text = self.typed_text + ("|" if self.char_index < len(self.message) else "")
-
-        text_rect = QRect(int(center_x - 350), int(y - 150 - 20), 700, 150)
-        painter.drawText(
-            text_rect,
-            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom | Qt.TextFlag.TextWordWrap,
-            display_text,
-        )
-        painter.end()
+class Bridge(QObject):
+    wake = Signal()
+    answer = Signal(str)
+    user_message = Signal(str)
+    status = Signal(str)
+    typing = Signal(bool)
 
 
 hotkey_triggered = threading.Event()
-shutdown_requested = threading.Event()
 
 
 def listen_for_nubi(bridge, stop_event):
@@ -655,17 +883,25 @@ def listen_for_nubi(bridge, stop_event):
                         if not command:
                             continue
 
+                        bridge.user_message.emit(command)
                         bridge.status.emit("thinking")
+                        bridge.typing.emit(True)
+
                         answer = process_ai_response(command)
+
+                        bridge.typing.emit(False)
                         bridge.answer.emit(answer)
                         play_voice_response(answer)
                         waiting_for_command = False
+                        bridge.status.emit("idle")
 
                     except sr.UnknownValueError:
                         continue
                     except sr.RequestError:
+                        bridge.typing.emit(False)
                         bridge.answer.emit("Speech recognition service is unavailable.")
                         waiting_for_command = False
+                        bridge.status.emit("idle")
 
         except Exception:
             logger.exception("Microphone error")
@@ -682,6 +918,10 @@ def hotkey_listener(stop_event):
         logger.exception("Could not register hotkey")
 
 
+# ============================================================
+# MAIN
+# ============================================================
+
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setApplicationName("Nubi")
@@ -694,13 +934,17 @@ if __name__ == "__main__":
         print("Nubi is already running.")
         sys.exit(0)
 
-    nubi = Nubi()
+    window = NubiChatWindow()
     bridge = Bridge()
     stop_event = threading.Event()
 
-    bridge.wake.connect(nubi.show_nubi)
-    bridge.answer.connect(nubi.show_answer)
-    bridge.status.connect(nubi.set_status)
+    bridge.wake.connect(window.show_panel)
+    bridge.status.connect(window.set_status)
+    bridge.typing.connect(
+        lambda b: window.show_typing() if b else window.hide_typing()
+    )
+    bridge.user_message.connect(lambda t: window.add_message(t, "user"))
+    bridge.answer.connect(lambda t: window.add_message(t, "ai"))
 
     voice_thread = threading.Thread(
         target=listen_for_nubi, args=(bridge, stop_event), daemon=True
