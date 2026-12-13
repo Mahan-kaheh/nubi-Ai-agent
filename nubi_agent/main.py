@@ -1,7 +1,9 @@
 import os
 import sys
 import re
+import json
 import math
+import logging
 import tempfile
 import threading
 import subprocess
@@ -15,40 +17,36 @@ from rapidfuzz import fuzz
 
 from PySide6.QtCore import (
     Qt, QTimer, QObject, Signal, QPropertyAnimation,
-    QEasingCurve, QRect, QRectF, QLockFile
+    QEasingCurve, QRect, QLockFile
 )
 from PySide6.QtGui import (
     QPainter, QColor, QPixmap, QFont, QRadialGradient, QPen
 )
 from PySide6.QtWidgets import (
-    QApplication, QWidget
+    QApplication, QWidget, QMessageBox
 )
 
-# ============================================================
-# API KEYS & SETTINGS
-# ============================================================
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+)
+logger = logging.getLogger("Nubi")
 
-# ⚠️ PUT YOUR REAL GAPGPT API KEY HERE
-GAPGPT_API_KEY = ""
-
+GAPGPT_API_KEY = os.environ.get("GAPGPT_API_KEY", "")
 GAPGPT_CHAT_URL = "https://api.gapgpt.app/v1/chat/completions"
 GAPGPT_MODEL = "gpt-4o"
 
 BASE_DIR = Path(__file__).resolve().parent
 CLOUD_IMAGE = BASE_DIR / "nubi_cloud.png"
 
-# The folder where Nubi will create files (Desktop)
 DESKTOP_PATH = os.path.join(os.path.expanduser("~"), "Desktop")
 
 WAKE_WORDS = ["nubi", "noobi", "noobie", "nooby", "newbie"]
 
 WELCOME_MESSAGE = "Hi Mahan, how can I help you?"
 MAX_HISTORY_MESSAGES = 10
-SPEECH_LANGUAGES = ["en-US"]
 
-# ============================================================
-# SMART SYSTEM ACTIONS
-# ============================================================
+HOTKEY_COMBINATION = "ctrl+alt+l"
 
 DEFAULT_APPS = {
     "notepad": "notepad.exe",
@@ -64,17 +62,20 @@ DEFAULT_APPS = {
     "terminal": "wt.exe",
 }
 
-def find_app_path(app_name: str) -> str:
+
+def find_app_path(app_name: str):
     app_name = app_name.lower().strip()
     if app_name in DEFAULT_APPS:
         return DEFAULT_APPS[app_name]
 
     start_menu_paths = [
         os.path.expandvars(r"%ProgramData%\Microsoft\Windows\Start Menu\Programs"),
-        os.path.expandvars(r"%AppData%\Microsoft\Windows\Start Menu\Programs")
+        os.path.expandvars(r"%AppData%\Microsoft\Windows\Start Menu\Programs"),
     ]
-    
+
     for base_path in start_menu_paths:
+        if not os.path.exists(base_path):
+            continue
         for root, dirs, files in os.walk(base_path):
             for file in files:
                 if file.endswith(".lnk") or file.endswith(".exe"):
@@ -84,9 +85,9 @@ def find_app_path(app_name: str) -> str:
     program_files = [
         os.environ.get("ProgramFiles", r"C:\Program Files"),
         os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
-        os.path.expandvars(r"%LocalAppData%\Programs")
+        os.path.expandvars(r"%LocalAppData%\Programs"),
     ]
-    
+
     for base_path in program_files:
         if not os.path.exists(base_path):
             continue
@@ -101,7 +102,10 @@ def find_app_path(app_name: str) -> str:
                         return os.path.join(root, file)
     return None
 
+
 def open_windows_app(app_name: str) -> str:
+    if not app_name or not app_name.strip():
+        return "No app name provided."
     path = find_app_path(app_name)
     if path:
         try:
@@ -110,48 +114,69 @@ def open_windows_app(app_name: str) -> str:
             else:
                 os.startfile(path)
             return f"Opening {app_name}."
-        except Exception:
+        except Exception as e:
+            logger.exception("Failed to open app")
             return f"Found {app_name} but failed to open it."
-    else:
-        try:
-            subprocess.Popen(app_name, shell=True)
-            return f"Trying to open {app_name}."
-        except Exception:
-            return f"Sorry, I couldn't find {app_name}."
+    try:
+        subprocess.Popen(app_name, shell=True)
+        return f"Trying to open {app_name}."
+    except Exception:
+        return f"Sorry, I couldn't find {app_name}."
+
+
+def safe_desktop_path(name: str) -> str:
+    name = name.strip().replace("\x00", "")
+    if not name:
+        raise ValueError("Empty name")
+    full_path = os.path.abspath(os.path.join(DESKTOP_PATH, name))
+    desktop_abs = os.path.abspath(DESKTOP_PATH)
+    if not full_path.startswith(desktop_abs + os.sep) and full_path != desktop_abs:
+        raise ValueError("Invalid path")
+    return full_path
+
 
 def create_file_or_folder(action_type: str, name: str, content: str = "") -> str:
     try:
-        name = name.strip().replace("..", "").replace("/", "").replace("\\", "")
-        full_path = os.path.join(DESKTOP_PATH, name)
+        full_path = safe_desktop_path(name)
+    except ValueError:
+        return "Invalid file or folder name."
 
+    try:
         if action_type == "create_folder":
             os.makedirs(full_path, exist_ok=True)
             return f"Created folder '{name}' on your Desktop."
-            
-        elif action_type == "create_file":
-            os.makedirs(os.path.dirname(full_path), exist_ok=True)
+
+        if action_type == "create_file":
+            parent = os.path.dirname(full_path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
             with open(full_path, "w", encoding="utf-8") as f:
                 f.write(content)
             return f"Created file '{name}' on your Desktop."
-            
+
         return "Unknown action."
     except Exception as e:
-        print(f"[System Error] {e}")
+        logger.exception("Failed to create file/folder")
         return f"Failed to create {name}."
 
+
 def shutdown_computer() -> str:
-    """Initiates a system shutdown with a 10-second delay."""
     try:
-        # /s = shutdown, /t 10 = 10 seconds delay
-        os.system("shutdown /s /t 10")
-        return "Shutting down your computer in 10 seconds."
-    except Exception as e:
-        print(f"[System Error] {e}")
+        os.system("shutdown /s /t 30")
+        return "Shutting down your computer in 30 seconds. Say 'cancel shutdown' to abort."
+    except Exception:
+        logger.exception("Shutdown failed")
         return "Failed to shutdown."
 
-# ============================================================
-# NUBI PERSONALITY (JSON TOOLS)
-# ============================================================
+
+def cancel_shutdown() -> str:
+    try:
+        os.system("shutdown /a")
+        return "Shutdown cancelled."
+    except Exception:
+        logger.exception("Cancel shutdown failed")
+        return "Failed to cancel shutdown."
+
 
 NUBI_PERSONALITY = """
 You are Nubi, Mahan's personal AI assistant.
@@ -160,7 +185,7 @@ IDENTITY:
 - Your creator is Mahan.
 
 CRITICAL INSTRUCTION:
-- You are connected to a Windows PC. You have the ability to open apps, create files/folders on the Desktop, and shutdown the computer.
+- You are connected to a Windows PC. You can open apps, create files/folders on the Desktop, shutdown the computer, and cancel shutdown.
 - If the user asks to open an app:
   Output EXACTLY: {"action": "open_app", "app_name": "name_of_app"}
 - If the user asks to create a FILE (with or without content):
@@ -169,158 +194,188 @@ CRITICAL INSTRUCTION:
   Output EXACTLY: {"action": "create_folder", "name": "folder_name"}
 - If the user asks to shutdown, turn off, or power off the computer:
   Output EXACTLY: {"action": "shutdown"}
-- If the user asks a normal question, just answer in MAXIMUM 1 or 2 short sentences.
+- If the user asks to cancel the shutdown:
+  Output EXACTLY: {"action": "cancel_shutdown"}
+- If the user asks a normal question, answer in MAXIMUM 1 or 2 short sentences.
 
 LANGUAGE RULES:
 - You MUST ALWAYS reply in English.
 """
 
 chat_history = []
+chat_history_lock = threading.Lock()
 
-# ============================================================
-# TTS ENGINE
-# ============================================================
+tts_queue = []
+tts_queue_lock = threading.Lock()
+tts_thread_started = False
+
+
+def _tts_worker():
+    engine = pyttsx3.init()
+    engine.setProperty("rate", 170)
+    for voice in engine.getProperty("voices"):
+        if "english" in voice.name.lower():
+            engine.setProperty("voice", voice.id)
+            break
+
+    while True:
+        with tts_queue_lock:
+            if not tts_queue:
+                text = None
+            else:
+                text = tts_queue.pop(0)
+        if text is None:
+            threading.Event().wait(0.1)
+            continue
+        try:
+            engine.say(text)
+            engine.runAndWait()
+        except Exception:
+            logger.exception("TTS error")
+
 
 def play_voice_response(text: str):
-    try:
-        engine = pyttsx3.init()
-        engine.setProperty('rate', 170)
-        voices = engine.getProperty('voices')
-        for voice in voices:
-            if "english" in voice.name.lower():
-                engine.setProperty('voice', voice.id)
-                break
-        engine.say(text)
-        engine.runAndWait()
-    except Exception as e:
-        print("TTS Error:", e)
+    global tts_thread_started
+    with tts_queue_lock:
+        tts_queue.append(text)
+    if not tts_thread_started:
+        tts_thread_started = True
+        threading.Thread(target=_tts_worker, daemon=True).start()
 
-# ============================================================
-# AI FUNCTIONS
-# ============================================================
 
 def ask_gapgpt(user_text: str) -> str:
-    global chat_history
-    if not GAPGPT_API_KEY or GAPGPT_API_KEY == "YOUR_GAPGPT_API_KEY_HERE":
-        return "API key is missing."
+    if not GAPGPT_API_KEY:
+        return "API key is missing. Set GAPGPT_API_KEY environment variable."
+
+    with chat_history_lock:
+        history_snapshot = list(chat_history[-MAX_HISTORY_MESSAGES:])
 
     messages = [{"role": "system", "content": NUBI_PERSONALITY}]
-    for msg in chat_history[-MAX_HISTORY_MESSAGES:]:
-        messages.append({"role": msg["role"], "content": msg["content"]})
+    messages.extend(history_snapshot)
     messages.append({"role": "user", "content": user_text})
 
     payload = {
         "model": GAPGPT_MODEL,
         "messages": messages,
-        "max_tokens": 250
+        "max_tokens": 250,
     }
-    
     headers = {
         "Authorization": f"Bearer {GAPGPT_API_KEY}",
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
     }
 
+    last_error = None
+    for attempt in range(2):
+        try:
+            response = requests.post(
+                GAPGPT_CHAT_URL, headers=headers, json=payload, timeout=60
+            )
+            if response.status_code != 200:
+                last_error = f"API error {response.status_code}"
+                continue
+            result = response.json()
+            answer = result["choices"][0]["message"]["content"]
+
+            with chat_history_lock:
+                chat_history.append({"role": "user", "content": user_text})
+                chat_history.append({"role": "assistant", "content": answer})
+                del chat_history[:-MAX_HISTORY_MESSAGES]
+
+            return answer
+        except Exception:
+            last_error = "Network error"
+            logger.exception("GapGPT request failed")
+
+    return last_error or "Network error."
+
+
+def parse_action(raw: str):
+    match = re.search(r"\{.*\}", raw, re.DOTALL)
+    if not match:
+        return None
     try:
-        response = requests.post(GAPGPT_CHAT_URL, headers=headers, json=payload, timeout=60)
-        if response.status_code != 200:
-            return "API error."
-        result = response.json()
-        answer = result["choices"][0]["message"]["content"]
+        return json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return None
 
-        chat_history.append({"role": "user", "content": user_text})
-        chat_history.append({"role": "assistant", "content": answer})
-        chat_history = chat_history[-MAX_HISTORY_MESSAGES:]
-
-        return answer
-    except Exception:
-        return "Network error."
 
 def process_ai_response(user_text: str) -> str:
     raw_response = ask_gapgpt(user_text)
-    
-    if '"action":' in raw_response:
-        try:
-            action_match = re.search(r'"action":\s*"([^"]+)"', raw_response)
-            if not action_match:
-                return "Invalid system command."
-            action = action_match.group(1)
+    cmd = parse_action(raw_response)
 
-            if action == "open_app":
-                app_match = re.search(r'"app_name":\s*"([^"]+)"', raw_response)
-                if app_match:
-                    return open_windows_app(app_match.group(1))
+    if not cmd:
+        return raw_response
 
-            elif action == "create_file":
-                name_match = re.search(r'"name":\s*"([^"]+)"', raw_response)
-                content_match = re.search(r'"content":\s*"(.*?)"', raw_response, re.DOTALL)
-                if name_match:
-                    name = name_match.group(1)
-                    content = content_match.group(1) if content_match else ""
-                    content = content.replace("\\n", "\n")
-                    return create_file_or_folder("create_file", name, content)
+    action = cmd.get("action")
 
-            elif action == "create_folder":
-                name_match = re.search(r'"name":\s*"([^"]+)"', raw_response)
-                if name_match:
-                    return create_file_or_folder("create_folder", name_match.group(1))
+    try:
+        if action == "open_app":
+            return open_windows_app(cmd.get("app_name", ""))
 
-            elif action == "shutdown":
-                return shutdown_computer()
-                
-        except Exception as e:
-            print("Error parsing tool command:", e)
-            return "I tried to execute a system command but failed."
+        if action == "create_file":
+            return create_file_or_folder(
+                "create_file",
+                cmd.get("name", ""),
+                cmd.get("content", ""),
+            )
+
+        if action == "create_folder":
+            return create_file_or_folder("create_folder", cmd.get("name", ""))
+
+        if action == "shutdown":
+            return shutdown_computer()
+
+        if action == "cancel_shutdown":
+            return cancel_shutdown()
+    except Exception:
+        logger.exception("Error executing action")
+        return "I tried to execute a system command but failed."
 
     return raw_response
 
-# ============================================================
-# TEXT / WAKE WORD HELPERS
-# ============================================================
 
 def normalize_text(text: str) -> str:
     return text.lower().strip()
 
+
 def clean_word(word: str) -> str:
     return re.sub(r"[^\w]", "", word, flags=re.UNICODE)
+
 
 def is_wake_word(word: str) -> bool:
     word = normalize_text(clean_word(word))
     for wake_word in WAKE_WORDS:
         wake_word = normalize_text(wake_word)
-        if word == wake_word: return True
+        if word == wake_word:
+            return True
         if word.isascii() and wake_word.isascii():
-            if fuzz.ratio(word, wake_word) >= 75: return True
+            if fuzz.ratio(word, wake_word) >= 75:
+                return True
     return False
+
 
 def remove_wake_word(text: str) -> str:
     remaining = []
     for word in text.split():
         cleaned = clean_word(word)
-        if is_wake_word(cleaned): continue
-        if cleaned.lower() in ("hi", "hey"): continue
+        if is_wake_word(cleaned):
+            continue
+        if cleaned.lower() in ("hi", "hey"):
+            continue
         remaining.append(word)
     return " ".join(remaining).strip(" ,.!?،؛:")
 
-def recognize_audio(recognizer, audio):
-    try:
-        return recognizer.recognize_google(audio, language="en-US")
-    except sr.UnknownValueError:
-        raise
-    except sr.RequestError:
-        raise
 
-# ============================================================
-# SIGNAL BRIDGE
-# ============================================================
+def recognize_audio(recognizer, audio):
+    return recognizer.recognize_google(audio, language="en-US")
+
 
 class Bridge(QObject):
     wake = Signal()
     answer = Signal(str)
     status = Signal(str)
+    confirm_shutdown = Signal()
 
-# ============================================================
-# NUBI WINDOW
-# ============================================================
 
 class Nubi(QWidget):
     def __init__(self):
@@ -338,7 +393,7 @@ class Nubi(QWidget):
         self.cloud = QPixmap(str(CLOUD_IMAGE))
         self.cloud_size = 140
         self.bottom_margin = 120
-        
+
         self.phase = 0.0
         self.visible_animation = False
         self.state = "idle"
@@ -389,10 +444,10 @@ class Nubi(QWidget):
 
         self.fade.stop()
         self.setWindowOpacity(0.0)
-        
+
         screen = QApplication.primaryScreen().geometry()
         self.setGeometry(screen)
-        self.showFullScreen() 
+        self.showFullScreen()
         self.raise_()
         self.activateWindow()
         self.setFocus()
@@ -409,7 +464,8 @@ class Nubi(QWidget):
     def set_status(self, status):
         self.state = status
         if status == "listening":
-            if not self.visible_animation: self.show_nubi()
+            if not self.visible_animation:
+                self.show_nubi()
         elif status == "thinking":
             self.close_timer.stop()
             self.visible_animation = True
@@ -436,11 +492,12 @@ class Nubi(QWidget):
         self.setFocus()
 
         self.set_message(answer)
-        self.close_timer.start(45000) 
+        self.close_timer.start(45000)
         self.update()
 
     def hide_nubi(self):
-        if not self.isVisible(): return
+        if not self.isVisible():
+            return
         self.type_timer.stop()
         self.visible_animation = False
         self.state = "idle"
@@ -450,7 +507,8 @@ class Nubi(QWidget):
         self.fade.start()
 
     def fade_finished(self):
-        if not self.visible_animation: self.hide()
+        if not self.visible_animation:
+            self.hide()
 
     def type_next_character(self):
         if self.char_index < len(self.message):
@@ -462,11 +520,14 @@ class Nubi(QWidget):
 
     def animate(self):
         self.phase += 0.045
-        if self.phase > 1000: self.phase = 0
-        if self.visible_animation: self.update()
+        if self.phase > 1000:
+            self.phase = 0
+        if self.visible_animation:
+            self.update()
 
     def paintEvent(self, event):
-        if not self.visible_animation: return
+        if not self.visible_animation:
+            return
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -476,7 +537,7 @@ class Nubi(QWidget):
         height = self.height()
 
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 160)) 
+        painter.setBrush(QColor(0, 0, 0, 160))
         painter.drawRect(0, 0, width, height)
 
         center_x = width / 2
@@ -486,17 +547,25 @@ class Nubi(QWidget):
         size = self.cloud_size
         x = int(center_x - size / 2)
         y = int(char_center_y - size / 2 + floating)
-        
-        if self.state == "thinking": glow_color = QColor(155, 75, 255)
-        elif self.state == "answer": glow_color = QColor(0, 205, 255)
-        else: glow_color = QColor(0, 145, 255)
+
+        if self.state == "thinking":
+            glow_color = QColor(155, 75, 255)
+        elif self.state == "answer":
+            glow_color = QColor(0, 205, 255)
+        else:
+            glow_color = QColor(0, 145, 255)
 
         glow = QRadialGradient(center_x, char_center_y, size * 1.2)
         glow.setColorAt(0.0, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 120))
         glow.setColorAt(0.5, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 30))
         glow.setColorAt(1.0, QColor(0, 0, 0, 0))
         painter.setBrush(glow)
-        painter.drawEllipse(int(center_x - size * 1.2), int(char_center_y - size * 1.2), size * 2.4, size * 2.4)
+        painter.drawEllipse(
+            int(center_x - size * 1.2),
+            int(char_center_y - size * 1.2),
+            size * 2.4,
+            size * 2.4,
+        )
 
         for index in range(4):
             ring_phase = (self.phase * 0.8 + index * 1.5) % (math.pi * 2)
@@ -507,22 +576,23 @@ class Nubi(QWidget):
             pen.setWidth(2)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawEllipse(int(center_x - ring_size / 2), int(char_center_y - ring_size / 2), int(ring_size), int(ring_size))
+            painter.drawEllipse(
+                int(center_x - ring_size / 2),
+                int(char_center_y - ring_size / 2),
+                int(ring_size),
+                int(ring_size),
+            )
 
         painter.setPen(Qt.PenStyle.NoPen)
-        if not self.cloud.isNull(): painter.drawPixmap(x, y, size, size, self.cloud)
+        if not self.cloud.isNull():
+            painter.drawPixmap(x, y, size, size, self.cloud)
 
         painter.setPen(QColor(255, 255, 255))
         painter.setFont(QFont("Segoe UI", 16, QFont.Weight.Medium))
 
         display_text = self.typed_text + ("|" if self.char_index < len(self.message) else "")
 
-        text_rect = QRect(
-            int(center_x - 350), 
-            int(y - 150 - 20), 
-            700, 
-            150
-        )
+        text_rect = QRect(int(center_x - 350), int(y - 150 - 20), 700, 150)
         painter.drawText(
             text_rect,
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom | Qt.TextFlag.TextWordWrap,
@@ -530,18 +600,16 @@ class Nubi(QWidget):
         )
         painter.end()
 
-# ============================================================
-# VOICE RECOGNITION & HOTKEY
-# ============================================================
 
 hotkey_triggered = threading.Event()
+shutdown_requested = threading.Event()
+
 
 def listen_for_nubi(bridge, stop_event):
     recognizer = sr.Recognizer()
     recognizer.dynamic_energy_threshold = True
-    recognizer.pause_threshold = 1.5 
+    recognizer.pause_threshold = 1.5
     recognizer.non_speaking_duration = 0.8
-    recognizer.energy_threshold = 300 
 
     waiting_for_command = False
 
@@ -570,13 +638,11 @@ def listen_for_nubi(bridge, stop_event):
 
                     try:
                         text = normalize_text(recognize_audio(recognizer, audio))
-                        print("\nYou said:", text)
+                        logger.info("You said: %s", text)
 
                         if not waiting_for_command:
-                            words = text.split()
-                            found = any(is_wake_word(word) for word in words)
-                            if not found: continue
-
+                            if not any(is_wake_word(w) for w in text.split()):
+                                continue
                             bridge.wake.emit()
                             command = remove_wake_word(text)
                             if not command:
@@ -586,16 +652,13 @@ def listen_for_nubi(bridge, stop_event):
                         else:
                             command = text.strip()
 
-                        if not command: continue
+                        if not command:
+                            continue
 
                         bridge.status.emit("thinking")
-                        
                         answer = process_ai_response(command)
-                        
                         bridge.answer.emit(answer)
-                        
-                        threading.Thread(target=play_voice_response, args=(answer,), daemon=True).start()
-
+                        play_voice_response(answer)
                         waiting_for_command = False
 
                     except sr.UnknownValueError:
@@ -603,24 +666,21 @@ def listen_for_nubi(bridge, stop_event):
                     except sr.RequestError:
                         bridge.answer.emit("Speech recognition service is unavailable.")
                         waiting_for_command = False
-                        continue
 
-        except Exception as error:
-            print("Microphone error:", error)
+        except Exception:
+            logger.exception("Microphone error")
             stop_event.wait(3)
 
-def hotkey_listener(stop_event):
-    def on_l_press():
-        hotkey_triggered.set()
-    try:
-        keyboard.on_press_key("l", lambda _: on_l_press())
-        keyboard.wait()
-    except Exception as e:
-        print("Could not register hotkey:", e)
 
-# ============================================================
-# MAIN
-# ============================================================
+def hotkey_listener(stop_event):
+    try:
+        keyboard.add_hotkey(HOTKEY_COMBINATION, lambda: hotkey_triggered.set())
+        while not stop_event.is_set():
+            stop_event.wait(0.2)
+        keyboard.unhook_all()
+    except Exception:
+        logger.exception("Could not register hotkey")
+
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
@@ -628,6 +688,7 @@ if __name__ == "__main__":
 
     lock_path = Path(tempfile.gettempdir()) / "nubi_assistant.lock"
     instance_lock = QLockFile(str(lock_path))
+    instance_lock.setStaleLockTime(0)
 
     if not instance_lock.tryLock(100):
         print("Nubi is already running.")
@@ -641,14 +702,19 @@ if __name__ == "__main__":
     bridge.answer.connect(nubi.show_answer)
     bridge.status.connect(nubi.set_status)
 
-    voice_thread = threading.Thread(target=listen_for_nubi, args=(bridge, stop_event), daemon=True)
+    voice_thread = threading.Thread(
+        target=listen_for_nubi, args=(bridge, stop_event), daemon=True
+    )
     voice_thread.start()
 
-    hotkey_thread = threading.Thread(target=hotkey_listener, args=(stop_event,), daemon=True)
+    hotkey_thread = threading.Thread(
+        target=hotkey_listener, args=(stop_event,), daemon=True
+    )
     hotkey_thread.start()
 
     app.aboutToQuit.connect(stop_event.set)
     app.aboutToQuit.connect(keyboard.unhook_all)
+    app.aboutToQuit.connect(instance_lock.unlock)
 
-    print("NUBI IS READY. Say 'Nubi' or Press 'L'")
+    logger.info("NUBI IS READY. Say 'Nubi' or press Ctrl+Alt+L")
     sys.exit(app.exec())
