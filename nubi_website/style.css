@@ -15,6 +15,7 @@
   --line-soft:#ddd3c4;
   --dark:#292623;
   --serif:'Newsreader','Iowan Old Style','Times New Roman',serif;
+  --display:'Fraunces','Newsreader',Georgia,serif;
   --sans:'Inter',system-ui,-apple-system,'Segoe UI',sans-serif;
   --mono:'JetBrains Mono','SFMono-Regular',Menlo,Consolas,monospace;
   --pad:3.625rem;
@@ -51,9 +52,9 @@ svg{fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-l
 
 /* HERO */
 .hero{display:grid;grid-template-columns:minmax(0,40rem) 1fr;gap:1.25rem;align-items:start;padding-top:4.375rem;padding-bottom:2.25rem;flex:1}
-.eyebrow{font-family:var(--mono);font-size:1.0312rem;letter-spacing:.16em;margin-bottom:1.625rem;padding-top:0.375rem;color:#2a2521}
-h1{font-family:var(--serif);font-weight:500;font-size:7.375rem;line-height:.96;letter-spacing:-.04em;margin-bottom:2.125rem;margin-left:-0.25rem}
-.lead{font-size:1.5625rem;line-height:1.28;color:var(--ink-2);margin-bottom:3.25rem;letter-spacing:-.005em}
+.eyebrow{font-family:var(--mono);font-size:.9375rem;font-weight:300;letter-spacing:.22em;margin-bottom:1.625rem;padding-top:0.375rem;color:#2a2521}
+h1{font-family:var(--display);font-weight:350;font-size:7.0rem;line-height:.98;letter-spacing:-.042em;margin-bottom:2.125rem;margin-left:-.2rem;font-variation-settings:"opsz" 144,"SOFT" 100,"WONK" 1;font-optical-sizing:none;text-rendering:optimizeLegibility}
+.lead{font-family:var(--display);font-weight:300;font-size:1.625rem;line-height:1.32;color:var(--ink-2);margin-bottom:3.25rem;letter-spacing:-.012em;font-variation-settings:"opsz" 36,"SOFT" 100,"WONK" 0}
 .cta{display:flex;align-items:center;gap:2.5625rem}
 .link-underline{font-size:1.0938rem;padding-bottom:0.1875rem;border-bottom:1px solid var(--ink);transition:opacity .2s}
 .link-underline:hover{opacity:.6}
