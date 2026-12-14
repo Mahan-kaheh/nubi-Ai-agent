@@ -1,478 +1,719 @@
-(() => {
-  'use strict';
-  const $ = (s, r = document) => r.querySelector(s);
-  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-  const uid = () => Math.random().toString(36).slice(2, 9);
+const $ = (selector, parent = document) => parent.querySelector(selector);
+const $$ = (selector, parent = document) => [...parent.querySelectorAll(selector)];
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+const lerp = (from, to, amount) => from + (to - from) * amount;
+const segment = (value, start, end) => clamp((value - start) / (end - start), 0, 1);
+const ease = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
-  /* PART 1 — page behaviour */
-  const greeting = $('#greeting');
-  const hr = new Date().getHours();
-  greeting.textContent = (hr < 5 ? 'Good evening' : hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening') + '.';
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const narrowScreen = matchMedia('(max-width:1200px)');
+const hasObserver = 'IntersectionObserver' in window;
 
+document.documentElement.classList.add('js');
+
+let language = 'en';
+const languageListeners = [];
+
+const isRtl = () => language === 'fa';
+const direction = () => (isRtl() ? -1 : 1);
+const locale = () => (isRtl() ? 'fa-IR' : 'en-US');
+const formatNumber = number => new Intl.NumberFormat(locale(), { useGrouping: false }).format(number);
+const formatTime = date => date.toLocaleTimeString(locale(), { hour: 'numeric', minute: '2-digit' });
+const onLanguageChange = listener => languageListeners.push(listener);
+
+function t(path, values) {
+  const text = path.split('.').reduce((node, key) => node && node[key], translations[language]);
+  if (!values || typeof text !== 'string') return text;
+  return text.replace(/\{(\w+)\}/g, (match, name) => values[name]);
+}
+
+function getSavedLanguage() {
+  try {
+    const saved = localStorage.getItem('nmp-language');
+    if (translations[saved]) return saved;
+  } catch (error) {}
+  return (navigator.language || '').startsWith('fa') ? 'fa' : 'en';
+}
+
+function setLanguage(next) {
+  language = next;
+  const root = document.documentElement;
+  root.lang = next;
+  root.dir = isRtl() ? 'rtl' : 'ltr';
+
+  document.title = t('meta.title');
+  $('meta[name="description"]').content = t('meta.description');
+  $$('[data-i18n]').forEach(el => { el.innerHTML = t(el.dataset.i18n); });
+  $$('[data-i18n-placeholder]').forEach(el => { el.placeholder = t(el.dataset.i18nPlaceholder); });
+  $$('[data-i18n-label]').forEach(el => el.setAttribute('aria-label', t(el.dataset.i18nLabel)));
+
+  const switcher = $('#langBtn');
+  switcher.innerHTML = '<span class="lang-txt"></span>';
+  $('.lang-txt', switcher).textContent = t('language.switchTo');
+  if (switcher.dataset.ready) {
+    switcher.classList.remove('flip');
+    void switcher.offsetWidth;
+    switcher.classList.add('flip');
+  }
+  switcher.dataset.ready = '1';
+  switcher.lang = isRtl() ? 'en' : 'fa';
+  switcher.setAttribute('aria-label', t('language.switchLabel'));
+
+  try {
+    localStorage.setItem('nmp-language', next);
+  } catch (error) {}
+
+  languageListeners.forEach(listener => listener());
+}
+
+function initLanguageSwitch() {
+  let busy = false;
+  $('#langBtn').addEventListener('click', () => {
+    if (busy) return;
+    const next = isRtl() ? 'en' : 'fa';
+    if (reducedMotion) { setLanguage(next); return; }
+    busy = true;
+    const root = document.documentElement;
+    root.classList.add('lang-out');
+    setTimeout(() => {
+      setLanguage(next);
+      root.classList.remove('lang-out');
+      root.classList.add('lang-in');
+      setTimeout(() => { root.classList.remove('lang-in'); busy = false; }, 460);
+    }, 200);
+  });
+}
+
+const flow = $('#flow');
+const promptForm = $('#promptForm');
+const promptInput = $('#promptInput');
+const taskStates = ['pending', 'progress', 'done'];
+let ideaIndex = 0;
+
+function showGreeting() {
+  const hour = new Date().getHours();
+  const period = hour < 5 ? 'evening' : hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening';
+  $('#greeting').textContent = t('window.greeting.' + period) + '.';
+}
+
+function stateLabel(item) {
+  const state = item.dataset.state;
+  if (state !== 'done') return t('window.states.' + state);
+  return t('window.states.done') + ' · ' + formatTime(new Date(Number(item.dataset.doneAt)));
+}
+
+function setState(item, state) {
+  item.classList.remove(...taskStates);
+  item.classList.add(state);
+  item.dataset.state = state;
+  if (state === 'done') item.dataset.doneAt = Date.now();
+  $('small', item).textContent = stateLabel(item);
+}
+
+function nextState(item) {
+  const next = taskStates[(taskStates.indexOf(item.dataset.state) + 1) % taskStates.length];
+  setState(item, next);
+}
+
+function addTask(text) {
+  const item = document.createElement('li');
+  item.className = 'item pending fresh';
+  item.dataset.state = 'pending';
+  item.innerHTML = `
+    <span class="node"></span>
+    <span class="chev"></span>
+    <div class="txt"><b></b><small></small></div>
+    <span class="status"></span>`;
+  $('b', item).textContent = text.charAt(0).toUpperCase() + text.slice(1);
+  $('small', item).textContent = stateLabel(item);
+  item.addEventListener('click', () => nextState(item));
+  flow.appendChild(item);
+
+  const items = $$('.item', flow);
+  if (items.length > 5) items[0].remove();
+}
+
+function initWindow() {
   $$('#sideNav li').forEach(li => li.addEventListener('click', () => {
-    $$('#sideNav li').forEach(x => x.classList.remove('active'));
+    $$('#sideNav li').forEach(other => other.classList.remove('active'));
     li.classList.add('active');
   }));
 
-  const labels = {
-    pending: 'Pending',
-    progress: 'In progress…',
-    done: () => 'Completed · ' + new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
-  };
-  const order = ['pending', 'progress', 'done'];
-  function setState(item, st) {
-    item.classList.remove('pending', 'progress', 'done');
-    item.classList.add(st);
-    item.dataset.state = st;
-    const l = labels[st];
-    $('small', item).textContent = typeof l === 'function' ? l() : l;
-  }
-  const bindItem = item => item.addEventListener('click', () =>
-    setState(item, order[(order.indexOf(item.dataset.state) + 1) % order.length]));
-  $$('#flow .item').forEach(bindItem);
+  const firstDone = $('.item.done', flow);
+  firstDone.dataset.doneAt = new Date().setHours(9, 24, 0, 0);
+  $$('.item', flow).forEach(item => item.addEventListener('click', () => nextState(item)));
 
-  const form = $('#promptForm'), input = $('#promptInput');
-  form.addEventListener('submit', e => {
-    e.preventDefault();
-    const text = input.value.trim();
-    if (!text) { input.focus(); return; }
-    const li = document.createElement('li');
-    li.className = 'item pending fresh';
-    li.dataset.state = 'pending';
-    li.innerHTML = '<span class="node"></span><span class="chev"></span><div class="txt"><b></b><small>Pending</small></div><span class="status"></span>';
-    $('b', li).textContent = text.charAt(0).toUpperCase() + text.slice(1);
-    $('#flow').appendChild(li);
-    bindItem(li);
-    input.value = '';
-    const items = $$('#flow .item');
-    if (items.length > 5) items[0].remove();
+  promptForm.addEventListener('submit', event => {
+    event.preventDefault();
+    const text = promptInput.value.trim();
+    if (!text) {
+      promptInput.focus();
+      return;
+    }
+    addTask(text);
+    promptInput.value = '';
   });
 
-  const ideas = ['What do you want to do?', 'Summarize my meeting notes', 'Rename files in Downloads', 'Draft a reply to Sam'];
-  let ix = 0;
   setInterval(() => {
-    if (document.activeElement === input || input.value) return;
-    ix = (ix + 1) % ideas.length;
-    input.placeholder = ideas[ix];
+    if (document.activeElement === promptInput || promptInput.value) return;
+    const ideas = t('window.ideas');
+    ideaIndex = (ideaIndex + 1) % ideas.length;
+    promptInput.placeholder = ideas[ideaIndex];
   }, 3600);
 
-  const hint = $('#scrollHint');
-  hint.style.transition = 'opacity .3s, color .2s';
-  addEventListener('scroll', () => hint.style.opacity = scrollY > 40 ? '0' : '1', { passive: true });
-
-  /* PART 2 — phone */
-  const KEY = 'nmp-studio-v1';
-  const ICONS = {
-    doc: '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/>',
-    calendar: '<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 10h16M9 3v4M15 3v4M8 14h3"/>',
-    mail: '<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M4 7l8 6 8-6"/>',
-    chat: '<path d="M4 5h16v11H9l-5 4z"/>',
-    folder: '<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',
-    mic: '<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/>',
-    bolt: '<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>',
-    camera: '<rect x="3" y="7" width="18" height="13" rx="2"/><circle cx="12" cy="13.5" r="3.5"/><path d="M8.5 7l1.5-2.5h4L15.5 7"/>',
-    search: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>'
-  };
-  const PRESETS = {
-    showcase: { rx: 5, ry: -16, rz: 2, ps: 1, depth: 3, tx: 0, ty: 0 },
-    flat:     { rx: 0, ry: 0, rz: 0, ps: 1, depth: 2, tx: 0, ty: 0 },
-    float:    { rx: 14, ry: 20, rz: -5, ps: 1.05, depth: 2, tx: 0, ty: -1 },
-    profile:  { rx: 0, ry: -52, rz: 0, ps: 1, depth: 3, tx: 0, ty: 0 }
-  };
-  const defaults = () => ({
-    pose: { ...PRESETS.showcase },
-    preset: 'showcase',
-    parallax: true, wires: true, theme: 'light', frame: 'titanium',
-    blocks: [
-      { id: uid(), type: 'title', text: 'Your agent.\nOn the go.' },
-      { id: uid(), type: 'input', text: 'What do you want to do?' },
-      { id: uid(), type: 'card', icon: 'doc', text: 'Scan & organize\nmy documents' },
-      { id: uid(), type: 'card', icon: 'calendar', text: 'Plan my day' },
-      { id: uid(), type: 'card', icon: 'mail', text: 'Draft replies\nto my inbox' }
-    ]
+  onLanguageChange(() => {
+    ideaIndex = 0;
+    showGreeting();
+    $$('.item', flow).forEach(item => { $('small', item).textContent = stateLabel(item); });
   });
+}
 
-  let state = defaults();
-  try {
-    const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
-    if (saved && Array.isArray(saved.blocks)) state = { ...state, ...saved, pose: { ...state.pose, ...(saved.pose || {}) } };
-  } catch (_) {}
-  let editing = false;
-  let saveT;
-  const save = () => {
-    clearTimeout(saveT);
-    saveT = setTimeout(() => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (_) {} }, 200);
-  };
+const story = $('#product');
+const pin = $('.pin', story);
+const nav = $('.nav');
+const heroVisual = $('.hero-visual');
+const aboutCopy = $('#about');
+const phone = $('#phone');
+const phoneShadow = $('.phone-shadow');
+const scrollHint = $('#scrollHint');
 
-  const phone = $('#phone'), stage = $('#phoneStage'), body = $('#pBody');
-  const shadow = $('.phone-shadow'), glare = $('.glare', phone), visual = $('.hero-visual');
-  const offset = { rx: 0, ry: 0 };
+const startPose = { rx: 5, ry: -16, rz: 2, scale: 1, x: 0, y: 0 };
+const aboutPose = { rx: 2, ry: -9, rz: 0, scale: 1.18, x: -18, y: 0 };
 
-  function applyPose() {
-    const p = state.pose;
-    const s = phone.style;
-    s.setProperty('--rx', (p.rx + offset.rx).toFixed(2) + 'deg');
-    s.setProperty('--ry', (p.ry + offset.ry).toFixed(2) + 'deg');
-    s.setProperty('--rz', p.rz + 'deg');
-    s.setProperty('--ps', p.ps);
-    s.setProperty('--tx', p.tx + 'em');
-    s.setProperty('--ty', p.ty + 'em');
-    s.setProperty('--thick', (p.depth * 0.1065).toFixed(3) + 'em');
-    const ry = editing ? 0 : p.ry + offset.ry, rx = editing ? 0 : p.rx + offset.rx;
-    shadow.style.transform = `translate(${(12 - ry * 0.45).toFixed(1)}%, ${(9 + rx * 0.5).toFixed(1)}%) scale(.94)`;
-    phone.style.setProperty('--gx', clamp(50 - ry * 2.4, -20, 120).toFixed(0) + '%');
-  }
-  function applyLook() {
-    phone.dataset.theme = state.theme;
-    phone.dataset.frame = state.frame;
-    visual.classList.toggle('hide-wires', !state.wires);
-  }
+const progress = { intro: 0, about: 0, chips: 0 };
+const tilt = { x: 0, y: 0 };
+const mouse = { x: 0, y: 0 };
+let frameId = 0;
 
-  function buildBlock(b) {
-    const el = document.createElement('div');
-    el.className = 'blk blk-' + b.type;
-    el.dataset.id = b.id;
-    if (b.type === 'title') el.innerHTML = '<h4 class="ed"></h4>';
-    if (b.type === 'input') el.innerHTML = '<span class="ed"></span><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
-    if (b.type === 'card') el.innerHTML = `<span class="ic"><svg viewBox="0 0 24 24">${ICONS[b.icon] || ICONS.doc}</svg></span><span class="ed"></span>`;
-    el.insertAdjacentHTML('beforeend', '<span class="grip" title="Drag to reorder"></span><button class="del" type="button" aria-label="Remove">×</button>');
-    const ed = $('.ed', el);
-    ed.textContent = b.text;
-    ed.addEventListener('input', () => {
-      b.text = ed.innerText.replace(/\n+$/, '');
-      save();
-      const ta = $(`#st-rows [data-id="${b.id}"] [data-f="text"]`);
-      if (ta && document.activeElement !== ta) ta.value = b.text;
-    });
-    ed.addEventListener('keydown', e => { if (e.key === 'Enter' && b.type !== 'title') { e.preventDefault(); ed.blur(); } });
-    ed.addEventListener('paste', e => {
-      e.preventDefault();
-      document.execCommand('insertText', false, (e.clipboardData || window.clipboardData).getData('text/plain'));
-    });
-    $('.del', el).addEventListener('click', () => removeBlock(b.id));
-    $('.grip', el).addEventListener('pointerdown', e => startDrag(e, el));
-    return el;
-  }
-  function renderBody() {
-    body.innerHTML = '';
-    state.blocks.forEach(b => body.appendChild(buildBlock(b)));
-    setEditable(editing);
-  }
-  function setEditable(on) {
-    $$('.ed', body).forEach(n => {
-      if (!on) { n.removeAttribute('contenteditable'); return; }
-      n.contentEditable = 'plaintext-only';
-      if (n.contentEditable !== 'plaintext-only') n.contentEditable = 'true';
-    });
-  }
-  function removeBlock(id) {
-    state.blocks = state.blocks.filter(b => b.id !== id);
-    renderBody(); renderRows(); save();
-  }
-  function addBlock(type, icon) {
-    if (state.blocks.length >= 7) return;
-    const b = type === 'card' ? { id: uid(), type, icon, text: 'New action' }
-      : type === 'input' ? { id: uid(), type, text: 'Ask anything' }
-      : { id: uid(), type, text: 'New headline.' };
-    state.blocks.push(b);
-    renderBody(); renderRows(); save();
-    body.scrollTo({ top: body.scrollHeight, behavior: 'smooth' });
-  }
-  function moveBlock(id, dir) {
-    const i = state.blocks.findIndex(b => b.id === id), j = i + dir;
-    if (i < 0 || j < 0 || j >= state.blocks.length) return;
-    [state.blocks[i], state.blocks[j]] = [state.blocks[j], state.blocks[i]];
-    renderBody(); renderRows(); save();
-  }
+const counters = $$('[data-n]').map(el => ({
+  el,
+  target: Number(el.dataset.n),
+  suffix: el.dataset.s || '',
+  delay: Number(el.dataset.d || 0)
+}));
 
-  function startDrag(e, el) {
-    if (!editing) return;
-    e.preventDefault();
-    const grip = e.currentTarget;
-    grip.setPointerCapture(e.pointerId);
-    const rect = el.getBoundingClientRect();
-    const grab = e.clientY - rect.top;
-    el.classList.add('dragging');
-    body.classList.add('sorting');
-    const move = ev => {
-      el.style.transform = 'none';
-      const visTop = ev.clientY - grab;
-      const center = visTop + rect.height / 2;
-      const sibs = [...body.children].filter(n => n !== el);
-      let idx = 0;
-      sibs.forEach(s => { const r = s.getBoundingClientRect(); if (r.top + r.height / 2 < center) idx++; });
-      if (idx !== [...body.children].indexOf(el)) body.insertBefore(el, sibs[idx] || null);
-      const nat = el.getBoundingClientRect().top;
-      el.style.transform = `translateY(${visTop - nat}px) scale(1.02)`;
+function counterText(counter, amount) {
+  const suffix = isRtl() && counter.suffix === '%' ? '٪' : counter.suffix;
+  return formatNumber(Math.round(counter.target * amount)) + suffix;
+}
+
+function scrollTargets() {
+  if (narrowScreen.matches) {
+    const viewport = innerHeight;
+    const visual = heroVisual.getBoundingClientRect();
+    const about = aboutCopy.getBoundingClientRect();
+    const intro = ease(clamp((viewport * 0.72 - (visual.top + visual.height / 2)) / (viewport * 0.38), 0, 1));
+    return {
+      intro,
+      about: ease(clamp((viewport * 0.92 - about.top) / (viewport * 0.5), 0, 1)),
+      chips: intro
     };
-    const up = () => {
-      grip.removeEventListener('pointermove', move);
-      grip.removeEventListener('pointerup', up);
-      grip.removeEventListener('pointercancel', up);
-      el.classList.remove('dragging');
-      body.classList.remove('sorting');
-      el.style.transform = '';
-      const ids = [...body.children].map(n => n.dataset.id);
-      state.blocks.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
-      renderRows(); save();
-    };
-    grip.addEventListener('pointermove', move);
-    grip.addEventListener('pointerup', up);
-    grip.addEventListener('pointercancel', up);
   }
 
-  let orbit = null;
-  phone.addEventListener('pointerdown', e => {
-    if (editing || e.target.closest('button,.grip')) return;
-    orbit = { x: e.clientX, y: e.clientY, ry: state.pose.ry, rx: state.pose.rx, id: e.pointerId };
-    phone.setPointerCapture(e.pointerId);
-    phone.classList.add('grabbing');
-  });
-  phone.addEventListener('pointermove', e => {
-    if (!orbit) return;
-    state.pose.ry = clamp(orbit.ry + (e.clientX - orbit.x) * 0.45, -75, 75);
-    state.pose.rx = clamp(orbit.rx - (e.clientY - orbit.y) * 0.35, -40, 40);
-    state.preset = '';
-    applyPose(); syncPoseUI();
-  });
-  const endOrbit = () => { if (!orbit) return; orbit = null; phone.classList.remove('grabbing'); save(); };
-  phone.addEventListener('pointerup', endOrbit);
-  phone.addEventListener('pointercancel', endOrbit);
-  phone.addEventListener('dblclick', () => { if (!editing) setPreset('showcase'); });
+  const distance = Math.max(1, story.offsetHeight - pin.offsetHeight);
+  const scrolled = clamp((nav.offsetHeight - story.getBoundingClientRect().top) / distance, 0, 1);
+  return {
+    intro: ease(segment(scrolled, 0.04, 0.42)),
+    about: ease(segment(scrolled, 0.36, 0.74)),
+    chips: ease(segment(scrolled, 0.5, 0.92))
+  };
+}
 
-  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  visual.addEventListener('pointermove', e => {
-    if (!state.parallax || editing || orbit || reduce || e.pointerType === 'touch') return;
-    const r = visual.getBoundingClientRect();
-    const nx = (e.clientX - r.left) / r.width - 0.5, ny = (e.clientY - r.top) / r.height - 0.5;
-    offset.ry = nx * 9; offset.rx = -ny * 7;
-    phone.classList.add('live');
-    applyPose();
-  });
-  visual.addEventListener('pointerleave', () => {
-    offset.rx = offset.ry = 0;
-    phone.classList.remove('live');
-    applyPose();
-  });
+function renderStory() {
+  story.style.setProperty('--t1', progress.intro.toFixed(4));
+  story.style.setProperty('--t2', progress.about.toFixed(4));
+  story.style.setProperty('--t3', progress.chips.toFixed(4));
+  story.classList.toggle('on-about', progress.intro > 0.55);
 
-  const clock = $('#clock');
-  if (clock.hasAttribute('data-live')) {
-    const tick = () => clock.textContent = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: false });
-    tick(); setInterval(tick, 30000);
-  }
+  const dir = direction();
+  const amount = progress.intro;
+  const rx = lerp(startPose.rx, aboutPose.rx, amount) + tilt.y;
+  const ry = lerp(startPose.ry, aboutPose.ry, amount) * dir + tilt.x;
+  const style = phone.style;
+  style.setProperty('--rx', rx.toFixed(2) + 'deg');
+  style.setProperty('--ry', ry.toFixed(2) + 'deg');
+  style.setProperty('--rz', (lerp(startPose.rz, aboutPose.rz, amount) * dir).toFixed(2) + 'deg');
+  style.setProperty('--ps', lerp(startPose.scale, aboutPose.scale, amount).toFixed(4));
+  style.setProperty('--tx', (lerp(startPose.x, aboutPose.x, amount) * dir).toFixed(3) + 'em');
+  style.setProperty('--ty', lerp(startPose.y, aboutPose.y, amount).toFixed(3) + 'em');
+  style.setProperty('--gx', clamp(50 - ry * dir * 2.4, -20, 120).toFixed(0) + '%');
+  phoneShadow.style.transform =
+    `translate(${(12 * dir - ry * 0.45).toFixed(1)}%, ${(9 + rx * 0.5).toFixed(1)}%) scale(.94)`;
 
-  /* PART 3 — Phone studio panel */
-  const SLIDERS = [
-    ['rx', 'Tilt X', -40, 40, 1, '°'],
-    ['ry', 'Turn Y', -75, 75, 1, '°'],
-    ['rz', 'Roll', -30, 30, 1, '°'],
-    ['ps', 'Scale', 0.7, 1.3, 0.01, '×'],
-    ['depth', 'Thickness', 0, 4, 0.1, ''],
-    ['tx', 'Move X', -14, 14, 0.5, ''],
-    ['ty', 'Move Y', -14, 14, 0.5, '']
-  ];
-  const panel = document.createElement('aside');
-  panel.className = 'studio';
-  panel.id = 'studio';
-  panel.setAttribute('aria-label', 'Phone studio');
-  panel.innerHTML = `
-    <div class="st-head">
-      <div><b>Phone studio</b><small>Pose, content and look of the mobile preview</small></div>
-      <button class="st-x" type="button" aria-label="Close panel">×</button>
-    </div>
-    <div class="st-scroll">
-      <section class="st-sec">
-        <h6>Pose</h6>
-        <div class="seg" id="st-presets">
-          <button type="button" data-p="showcase">Showcase</button>
-          <button type="button" data-p="flat">Flat</button>
-          <button type="button" data-p="float">Float</button>
-          <button type="button" data-p="profile">Profile</button>
-        </div>
-        ${SLIDERS.map(([k, l, a, b, s, u]) => `
-          <div class="rng"><label for="st-${k}">${l}</label>
-            <input id="st-${k}" type="range" data-k="${k}" min="${a}" max="${b}" step="${s}">
-            <output data-o="${k}" data-u="${u}"></output></div>`).join('')}
-        <div class="tgl"><span>Follow the cursor</span><button type="button" data-t="parallax" aria-pressed="true" aria-label="Follow the cursor"></button></div>
-        <div class="tgl"><span>Show connector lines</span><button type="button" data-t="wires" aria-pressed="true" aria-label="Show connector lines"></button></div>
-        <p class="hint">Tip: drag the phone to rotate it, double-click to reset.</p>
-      </section>
-      <section class="st-sec">
-        <h6>Content</h6>
-        <div class="tgl"><span>Edit on the phone</span><button type="button" data-t="edit" aria-pressed="false" aria-label="Edit on the phone"></button></div>
-        <p class="hint">While editing, the phone straightens. Drag the dotted handle to move an element, click text to rewrite it, use × to remove.</p>
-        <div class="rows" id="st-rows"></div>
-        <div class="add">
-          <select id="st-add-type" aria-label="Element type">
-            <option value="card">Card</option><option value="title">Headline</option><option value="input">Search field</option>
-          </select>
-          <button class="btn-s" type="button" id="st-add">Add</button>
-        </div>
-      </section>
-      <section class="st-sec">
-        <h6>Look</h6>
-        <div class="seg" id="st-theme">
-          <button type="button" data-v="light">Light screen</button>
-          <button type="button" data-v="dark">Dark screen</button>
-        </div>
-        <div class="seg" id="st-frame">
-          <button type="button" data-v="titanium">Titanium</button>
-          <button type="button" data-v="graphite">Graphite</button>
-          <button type="button" data-v="sand">Sand</button>
-          <button type="button" data-v="black">Black</button>
-        </div>
-      </section>
-    </div>
-    <div class="st-foot">
-      <button class="btn-s ghost" type="button" id="st-reset">Reset all</button>
-      <button class="btn-s" type="button" id="st-copy">Copy settings</button>
-    </div>`;
-  document.body.appendChild(panel);
-
-  const toggle = $('#studioToggle');
-  function openPanel(open) {
-    panel.classList.toggle('open', open);
-    document.body.classList.toggle('studio-open', open);
-    toggle.setAttribute('aria-expanded', String(open));
-    if (open) $('.st-x', panel).focus({ preventScroll: true });
-    else { if (editing) setEditing(false); toggle.focus({ preventScroll: true }); }
-  }
-  toggle.addEventListener('click', () => openPanel(true));
-  $('.st-x', panel).addEventListener('click', () => openPanel(false));
-  addEventListener('keydown', e => { if (e.key === 'Escape' && panel.classList.contains('open')) openPanel(false); });
-
-  function syncPoseUI() {
-    SLIDERS.forEach(([k,, , , , u]) => {
-      const inp = $(`[data-k="${k}"]`, panel), out = $(`[data-o="${k}"]`, panel);
-      inp.value = state.pose[k];
-      const v = +state.pose[k];
-      out.textContent = (k === 'ps' ? v.toFixed(2) : Number.isInteger(v) ? v : v.toFixed(1)) + u;
-    });
-    $$('#st-presets button', panel).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.p === state.preset)));
-  }
-  function setPreset(name) {
-    state.pose = { ...PRESETS[name] };
-    state.preset = name;
-    applyPose(); syncPoseUI(); save();
-  }
-  $('#st-presets', panel).addEventListener('click', e => { const b = e.target.closest('button'); if (b) setPreset(b.dataset.p); });
-  panel.addEventListener('input', e => {
-    const k = e.target.dataset.k;
-    if (!k) return;
-    state.pose[k] = parseFloat(e.target.value);
-    state.preset = '';
-    applyPose(); syncPoseUI(); save();
+  counters.forEach(counter => {
+    const amountDone = clamp((progress.about - counter.delay) * 2.6, 0, 1);
+    const text = counterText(counter, amountDone);
+    if (counter.el.textContent !== text) counter.el.textContent = text;
   });
 
-  function setToggle(name, on) {
-    const b = $(`[data-t="${name}"]`, panel);
-    if (b) b.setAttribute('aria-pressed', String(on));
-  }
-  function setEditing(on) {
-    editing = on;
-    phone.classList.toggle('editing', on);
-    setEditable(on);
-    setToggle('edit', on);
-    offset.rx = offset.ry = 0;
-    applyPose();
-  }
-  panel.addEventListener('click', e => {
-    const t = e.target.closest('[data-t]');
-    if (!t) return;
-    const name = t.dataset.t;
-    if (name === 'edit') { setEditing(!editing); return; }
-    state[name] = !state[name];
-    setToggle(name, state[name]);
-    if (name === 'wires') applyLook();
-    if (name === 'parallax') { offset.rx = offset.ry = 0; applyPose(); }
-    save();
-  });
+  if (scrollHint) scrollHint.style.opacity = String(1 - clamp(progress.intro * 8, 0, 1));
+}
 
-  function syncLookUI() {
-    $$('#st-theme button', panel).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === state.theme)));
-    $$('#st-frame button', panel).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === state.frame)));
-    setToggle('parallax', state.parallax);
-    setToggle('wires', state.wires);
-  }
-  $('#st-theme', panel).addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; state.theme = b.dataset.v; applyLook(); syncLookUI(); save(); });
-  $('#st-frame', panel).addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; state.frame = b.dataset.v; applyLook(); syncLookUI(); save(); });
+function stepStory() {
+  frameId = 0;
+  const speed = reducedMotion ? 1 : 0.11;
+  const targets = scrollTargets();
+  let moving = false;
 
-  const TYPE_LABEL = { title: 'Headline', input: 'Search field', card: 'Card' };
-  function renderRows() {
-    const wrap = $('#st-rows', panel);
-    wrap.innerHTML = '';
-    state.blocks.forEach((b, i) => {
-      const row = document.createElement('div');
-      row.className = 'row';
-      row.dataset.id = b.id;
-      row.innerHTML = `
-        <div class="tag"><span>${TYPE_LABEL[b.type]}</span>
-          <div><button type="button" data-a="up" aria-label="Move up" ${i === 0 ? 'disabled' : ''}>↑</button>
-          <button type="button" data-a="down" aria-label="Move down" ${i === state.blocks.length - 1 ? 'disabled' : ''}>↓</button>
-          <button type="button" data-a="del" aria-label="Remove">×</button></div></div>
-        ${b.type === 'card' ? `<select data-f="icon" aria-label="Icon">${Object.keys(ICONS).map(k => `<option value="${k}" ${k === b.icon ? 'selected' : ''}>${k}</option>`).join('')}</select>` : ''}
-        ${b.type === 'input' ? '<input type="text" data-f="text" aria-label="Text">' : '<textarea rows="2" data-f="text" aria-label="Text"></textarea>'}`;
-      $('[data-f="text"]', row).value = b.text;
-      wrap.appendChild(row);
-    });
-    $('#st-add', panel).disabled = state.blocks.length >= 7;
-  }
-  $('#st-rows', panel).addEventListener('input', e => {
-    const f = e.target.dataset.f, row = e.target.closest('.row');
-    if (!f || !row) return;
-    const b = state.blocks.find(x => x.id === row.dataset.id);
-    if (!b) return;
-    b[f] = e.target.value;
-    const el = $(`.blk[data-id="${b.id}"]`, body);
-    if (f === 'text') $('.ed', el).textContent = b.text;
-    if (f === 'icon') $('.ic svg', el).innerHTML = ICONS[b.icon];
-    save();
-  });
-  $('#st-rows', panel).addEventListener('click', e => {
-    const a = e.target.closest('[data-a]');
-    if (!a) return;
-    const id = a.closest('.row').dataset.id;
-    if (a.dataset.a === 'del') removeBlock(id);
-    else moveBlock(id, a.dataset.a === 'up' ? -1 : 1);
-  });
-  $('#st-add', panel).addEventListener('click', () => addBlock($('#st-add-type', panel).value, 'bolt'));
-
-  $('#st-reset', panel).addEventListener('click', () => {
-    state = defaults();
-    setEditing(false);
-    renderBody(); renderRows(); applyLook(); applyPose(); syncPoseUI(); syncLookUI(); save();
-  });
-  $('#st-copy', panel).addEventListener('click', async e => {
-    const btn = e.currentTarget, txt = JSON.stringify(state, null, 2);
-    try { await navigator.clipboard.writeText(txt); }
-    catch (_) {
-      const ta = Object.assign(document.createElement('textarea'), { value: txt });
-      document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+  for (const key of ['intro', 'about', 'chips']) {
+    const distance = targets[key] - progress[key];
+    if (Math.abs(distance) > 0.0008) {
+      progress[key] += distance * speed;
+      moving = true;
+    } else {
+      progress[key] = targets[key];
     }
-    const old = btn.textContent; btn.textContent = 'Copied';
-    setTimeout(() => btn.textContent = old, 1400);
+  }
+
+  const calm = 1 - progress.intro * 0.5;
+  const dx = mouse.x * calm - tilt.x;
+  const dy = mouse.y * calm - tilt.y;
+  if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+    tilt.x += dx * 0.12;
+    tilt.y += dy * 0.12;
+    moving = true;
+  }
+
+  renderStory();
+  if (moving) frameId = requestAnimationFrame(stepStory);
+}
+
+function requestRender() {
+  if (!frameId) frameId = requestAnimationFrame(stepStory);
+}
+
+function initStory() {
+  addEventListener('scroll', requestRender, { passive: true });
+  addEventListener('resize', requestRender);
+  addEventListener('load', requestRender);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(requestRender);
+
+  phone.style.setProperty('--thick', (3 * 0.1065).toFixed(3) + 'em');
+
+  heroVisual.addEventListener('pointermove', event => {
+    if (reducedMotion || event.pointerType === 'touch' || narrowScreen.matches) return;
+    const box = heroVisual.getBoundingClientRect();
+    mouse.x = ((event.clientX - box.left) / box.width - 0.5) * 9;
+    mouse.y = -((event.clientY - box.top) / box.height - 0.5) * 7;
+    requestRender();
+  });
+  heroVisual.addEventListener('pointerleave', () => {
+    mouse.x = 0;
+    mouse.y = 0;
+    requestRender();
   });
 
-  renderBody(); renderRows(); applyLook(); applyPose(); syncPoseUI(); syncLookUI();
+  $$('a[href="#about"]').forEach(link => link.addEventListener('click', event => {
+    if (narrowScreen.matches) return;
+    event.preventDefault();
+    const distance = story.offsetHeight - pin.offsetHeight;
+    const top = story.getBoundingClientRect().top + scrollY;
+    scrollTo({ top: top - nav.offsetHeight + distance * 0.97, behavior: reducedMotion ? 'auto' : 'smooth' });
+  }));
 
-  /* PART 4 — split section: trigger in-view on scroll */
-  const split = document.querySelector('.split');
-  if (split) {
-    let triggered = false;
-    const check = () => {
-      if (triggered) return;
-      const r = split.getBoundingClientRect();
-      const vh = window.innerHeight || document.documentElement.clientHeight;
-      if (r.top < vh * 0.85 && r.bottom > 0) {
-        split.classList.add('in-view');
-        triggered = true;
-        window.removeEventListener('scroll', check);
-        window.removeEventListener('resize', check);
-      }
-    };
-    check();
-    window.addEventListener('scroll', check, { passive: true });
-    window.addEventListener('resize', check);
+  onLanguageChange(requestRender);
+  requestRender();
+}
+
+function initReveal() {
+  const elements = $$('.reveal, #platList');
+  if (!hasObserver) {
+    elements.forEach(el => el.classList.add('in'));
+    return;
   }
-})();
+
+  const observer = new IntersectionObserver(entries => entries.forEach(entry => {
+    if (!entry.isIntersecting) return;
+    entry.target.classList.add('in');
+    observer.unobserve(entry.target);
+  }), { threshold: 0.15, rootMargin: '0px 0px -6% 0px' });
+  elements.forEach(el => observer.observe(el));
+}
+
+function initArchitecture() {
+  const steps = $$('#archSteps .step');
+  const playButton = $('#playFlow');
+  let currentStep = -1;
+  let playing = false;
+  let replayable = false;
+  let timer = 0;
+
+  const paintSteps = () => steps.forEach((step, index) => {
+    step.classList.toggle('active', index === currentStep);
+    step.classList.toggle('done', index < currentStep);
+  });
+  const paintButton = () => { playButton.textContent = t(replayable ? 'architecture.replay' : 'architecture.play'); };
+
+  if (hasObserver) {
+    const observer = new IntersectionObserver(entries => entries.forEach(entry => {
+      if (playing) return;
+      const index = steps.indexOf(entry.target);
+      if (entry.isIntersecting) currentStep = index;
+      else if (entry.boundingClientRect.top > 0 && currentStep === index) currentStep = index - 1;
+      paintSteps();
+    }), { rootMargin: '-38% 0px -46% 0px' });
+    steps.forEach(step => observer.observe(step));
+  }
+
+  playButton.addEventListener('click', () => {
+    clearInterval(timer);
+    playing = true;
+    currentStep = -1;
+    paintSteps();
+    steps[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+    let index = 0;
+    setTimeout(() => {
+      currentStep = 0;
+      paintSteps();
+      timer = setInterval(() => {
+        index++;
+        if (index >= steps.length) {
+          clearInterval(timer);
+          playing = false;
+          replayable = true;
+          paintButton();
+          return;
+        }
+        currentStep = index;
+        paintSteps();
+      }, 1300);
+    }, 500);
+  });
+
+  onLanguageChange(paintButton);
+}
+
+const VERSION = '1.0.0';
+
+const platformOrder = ['windows', 'android', 'mac', 'linux', 'ios'];
+const platformNames = { windows: 'Windows', android: 'Android', mac: 'macOS', linux: 'Linux', ios: 'iOS' };
+
+const platformIcons = {
+  windows: '<path d="M3 5.5l7.5-1v7H3zM12 4.3l9-1.3v8.5h-9zM3 12.5h7.5v7L3 18.5zM12 12.5h9V21l-9-1.2z"/>',
+  android: '<path d="M5 14a7 7 0 0114 0z"/><path d="M8.2 6.2L7 4.2M15.8 6.2L17 4.2"/><path d="M5 15.5h14V19a1.5 1.5 0 01-1.5 1.5h-11A1.5 1.5 0 015 19z"/><circle cx="9.5" cy="11" r=".5"/><circle cx="14.5" cy="11" r=".5"/>',
+  mac: '<rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M2.5 19h19l-1.5-4H4z"/>',
+  linux: '<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M7 10l3 2.5L7 15M12.5 15H17"/>',
+  ios: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>'
+};
+
+const platforms = {
+  windows: {
+    defaultVariant: 'x64',
+    variants: {
+      x64: { file: 'win-x64.exe', ext: '.exe', size: 86 },
+      arm64: { file: 'win-arm64.exe', ext: '.exe', size: 82 }
+    }
+  },
+  android: {
+    defaultVariant: 'arm64',
+    variants: {
+      arm64: { file: 'android-arm64.apk', ext: '.apk', size: 52 },
+      armv7: { file: 'android-armv7.apk', ext: '.apk', size: 47 }
+    }
+  },
+  mac: {
+    defaultVariant: 'arm64',
+    variants: {
+      arm64: { file: 'mac-arm64.dmg', ext: '.dmg', size: 92 },
+      x64: { file: 'mac-x64.dmg', ext: '.dmg', size: 98 }
+    }
+  },
+  linux: {
+    defaultVariant: 'x64',
+    variants: {
+      x64: { file: 'linux-x86_64.AppImage', ext: '.AppImage', size: 104 },
+      arm64: { file: 'linux-arm64.AppImage', ext: '.AppImage', size: 101 }
+    }
+  },
+  ios: {
+    soon: true,
+    defaultVariant: 'soon',
+    variants: { soon: { file: '', ext: '', size: 0 } }
+  }
+};
+
+const fileUrl = variant => `downloads/NMP-${VERSION}-${variant.file}`;
+
+async function detectDevice() {
+  const agent = navigator.userAgent || '';
+  const data = navigator.userAgentData;
+  const platform = (data && data.platform) || navigator.platform || '';
+  let os = 'unknown';
+  let detail = '';
+
+  if (/android/i.test(agent)) {
+    os = 'android';
+    const match = agent.match(/Android\s([\d.]+)/);
+    detail = match ? 'Android ' + parseInt(match[1], 10) : 'Android';
+  } else if (/iPhone|iPad|iPod/i.test(agent) || (/Mac/i.test(platform) && navigator.maxTouchPoints > 1)) {
+    os = 'ios';
+    detail = 'iOS';
+  } else if (/Win/i.test(platform) || /Windows/i.test(agent)) {
+    os = 'windows';
+    detail = 'Windows';
+  } else if (/Mac/i.test(platform) || /Mac OS X/i.test(agent)) {
+    os = 'mac';
+    detail = 'macOS';
+  } else if (/Linux|X11/i.test(agent) && !/CrOS/i.test(agent)) {
+    os = 'linux';
+    detail = 'Linux';
+  }
+
+  let details = {};
+  if (data && data.getHighEntropyValues) {
+    try {
+      details = await data.getHighEntropyValues(['architecture', 'bitness', 'platformVersion']);
+    } catch (error) {}
+  }
+  const cpu = (details.architecture || '').toLowerCase();
+  const bits = details.bitness || '';
+  let arch = '';
+
+  if (os === 'windows') {
+    const major = parseInt((details.platformVersion || '0').split('.')[0], 10);
+    if (major) detail = major >= 13 ? 'Windows 11' : 'Windows 10';
+    arch = cpu === 'arm' || /ARM64/i.test(agent) ? 'arm64' : 'x64';
+  } else if (os === 'android') {
+    arch = cpu === 'arm' && bits === '32' ? 'armv7' : 'arm64';
+  } else if (os === 'mac') {
+    arch = cpu === 'x86' ? 'x64' : 'arm64';
+  } else if (os === 'linux') {
+    arch = cpu === 'arm' ? 'arm64' : 'x64';
+  }
+
+  return { os, arch, detail };
+}
+
+function initDownload() {
+  const panel = $('#getMain');
+  const body = $('#gmBody');
+  const list = $('#platList');
+  const ui = {
+    chip: $('#detectText'),
+    icon: $('#gmIcon'),
+    title: $('#gmTitle'),
+    sub: $('#gmSub'),
+    meta: $('#gmMeta'),
+    button: $('#dlBtn'),
+    label: $('#dlLabel'),
+    note: $('#gmNote'),
+    alts: $('#gmAlts')
+  };
+
+  let device = null;
+  let detectStatus = 'scanning';
+  let selection = { os: 'windows', variant: 'x64' };
+  let resetTimer = 0;
+  let progressFrame = 0;
+
+  list.innerHTML = platformOrder.map((os, index) => `
+    <button type="button" class="plat${platforms[os].soon ? ' soon' : ''}" data-os="${os}" style="--i:${index}">
+      <span class="pi"><svg viewBox="0 0 24 24">${platformIcons[os]}</svg></span>
+      <span><b>${platformNames[os]}</b><small></small></span>
+      <span class="tag"></span>
+    </button>`).join('');
+
+  const archName = key => t('download.arch.' + key) || key;
+  const variantLabel = () => t(`download.platforms.${selection.os}.${selection.variant}.label`);
+
+  function paintPlatformList() {
+    $$('.plat', list).forEach(button => {
+      const os = button.dataset.os;
+      let text = t(`download.platforms.${os}.list`);
+      if (platforms[os].soon) text += ' · ' + t('download.soon');
+      $('small', button).textContent = text;
+      $('.tag', button).textContent = t('download.yourDevice');
+    });
+  }
+
+  function paintDetectChip() {
+    if (detectStatus === 'scanning') {
+      ui.chip.textContent = t('download.scanning');
+    } else if (detectStatus === 'unknown') {
+      ui.chip.textContent = t('download.unknown');
+    } else if (device.os === 'ios') {
+      ui.chip.textContent = `${t('download.detected')}: ${t('download.detectedIos')}`;
+    } else {
+      const arch = device.arch ? ' · ' + archName(device.arch) : '';
+      ui.chip.textContent = `${t('download.detected')}: ${device.detail}${arch}`;
+    }
+  }
+
+  function show(os, variantKey, instant) {
+    const platform = platforms[os];
+    const variantName = platform.variants[variantKey] ? variantKey : platform.defaultVariant;
+    const variant = platform.variants[variantName];
+    const texts = `download.platforms.${os}`;
+    selection = { os, variant: variantName };
+
+    $$('.plat', list).forEach(button => button.classList.toggle('sel', button.dataset.os === os));
+    ui.icon.innerHTML = platformIcons[os];
+    ui.title.textContent = os === 'ios' ? t('download.titleIos') : t('download.titleFor', { name: platformNames[os] });
+    ui.sub.textContent = t(`${texts}.${variantName}.sub`);
+
+    const size = variant.size ? `${formatNumber(variant.size)} ${t('download.megabytes')}` : '';
+    ui.meta.innerHTML = [variant.ext, 'v' + VERSION, size, t(`${texts}.req`)]
+      .filter(Boolean)
+      .map(text => `<li dir="auto">${text}</li>`)
+      .join('');
+
+    ui.label.textContent = variantLabel();
+    ui.button.setAttribute('aria-disabled', String(Boolean(platform.soon)));
+    if (platform.soon) {
+      ui.button.removeAttribute('href');
+      ui.button.removeAttribute('download');
+    } else {
+      ui.button.href = fileUrl(variant);
+      ui.button.setAttribute('download', '');
+    }
+    ui.note.textContent = t(`${texts}.note`);
+
+    const others = platform.soon ? [] : Object.keys(platform.variants).filter(key => key !== variantName);
+    ui.alts.innerHTML = others.length
+      ? t('download.otherBuilds') + others.map(key => {
+          const other = platform.variants[key];
+          return `<a href="${fileUrl(other)}" download>${archName(key)} ${other.ext}</a>`;
+        }).join('')
+      : '';
+
+    ui.button.style.setProperty('--pct', 0);
+    clearTimeout(resetTimer);
+    cancelAnimationFrame(progressFrame);
+    if (!instant) {
+      body.classList.remove('swap');
+      void body.offsetWidth;
+      body.classList.add('swap');
+    }
+  }
+
+  list.addEventListener('click', event => {
+    const button = event.target.closest('.plat');
+    if (!button) return;
+    const os = button.dataset.os;
+    show(os, device && device.os === os ? device.arch : platforms[os].defaultVariant);
+  });
+
+  ui.button.addEventListener('click', event => {
+    if (ui.button.getAttribute('aria-disabled') === 'true') {
+      event.preventDefault();
+      return;
+    }
+    const start = performance.now();
+    const duration = 1700;
+    ui.label.textContent = t('download.preparing');
+
+    const tick = now => {
+      const done = Math.min(1, (now - start) / duration);
+      ui.button.style.setProperty('--pct', (done * 100).toFixed(1));
+      if (done > 0.3 && done < 1) ui.label.textContent = t('download.downloading');
+      if (done < 1) {
+        progressFrame = requestAnimationFrame(tick);
+        return;
+      }
+      ui.label.textContent = t('download.done');
+      resetTimer = setTimeout(() => {
+        ui.label.textContent = variantLabel();
+        ui.button.style.setProperty('--pct', 0);
+      }, 3200);
+    };
+    progressFrame = requestAnimationFrame(tick);
+  });
+
+  async function detect() {
+    const found = await detectDevice();
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    panel.classList.remove('scanning');
+
+    if (found.os === 'unknown') {
+      detectStatus = 'unknown';
+      paintDetectChip();
+      show('windows', 'x64');
+      return;
+    }
+
+    device = found;
+    detectStatus = 'found';
+    paintDetectChip();
+    $$('.plat', list).forEach(button => button.classList.toggle('mine', button.dataset.os === found.os));
+    show(found.os, found.arch || platforms[found.os].defaultVariant);
+  }
+
+  let detecting = false;
+  const startDetecting = () => {
+    if (detecting) return;
+    detecting = true;
+    detect();
+  };
+
+  paintPlatformList();
+  show('windows', 'x64', true);
+
+  if (hasObserver) {
+    const observer = new IntersectionObserver(entries => {
+      if (!entries[0].isIntersecting) return;
+      observer.disconnect();
+      startDetecting();
+    }, { threshold: 0.25 });
+    observer.observe(panel);
+  } else {
+    startDetecting();
+  }
+
+  onLanguageChange(() => {
+    paintPlatformList();
+    paintDetectChip();
+    show(selection.os, selection.variant, true);
+  });
+}
+
+function initFooter() {
+  const form = $('#nlForm');
+  const email = $('#nlEmail');
+  const message = $('#nlMsg');
+  const row = $('.nl-row', form);
+  let result = '';
+
+  const paintMessage = () => {
+    message.className = 'nl-msg ' + result;
+    message.textContent = result ? t(result === 'ok' ? 'footer.emailOk' : 'footer.emailBad') : '';
+  };
+
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const valid = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.value.trim());
+    row.classList.toggle('err', !valid);
+    result = valid ? 'ok' : 'bad';
+    paintMessage();
+    if (valid) email.value = '';
+  });
+
+  email.addEventListener('input', () => {
+    row.classList.remove('err');
+    result = '';
+    paintMessage();
+  });
+
+  $$('.foot-col a[data-os]').forEach(link => link.addEventListener('click', event => {
+    event.preventDefault();
+    $('#download').scrollIntoView({ behavior: 'smooth' });
+    setTimeout(() => {
+      const button = $(`.plat[data-os="${link.dataset.os}"]`);
+      if (button) button.click();
+    }, 450);
+  }));
+
+  onLanguageChange(() => {
+    $('#year').textContent = formatNumber(new Date().getFullYear());
+    paintMessage();
+  });
+}
+
+initLanguageSwitch();
+initWindow();
+initStory();
+initReveal();
+initArchitecture();
+initDownload();
+initFooter();
+setLanguage(getSavedLanguage());
