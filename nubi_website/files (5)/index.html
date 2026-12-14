@@ -7,13 +7,12 @@
 <meta name="description" content="Bring intelligence, tools and workflows together on your own devices.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght,SOFT,WONK@9..144,300..600,0..100,0..1&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div class="page">
 
-  <!-- NAV -->
   <header class="nav">
     <a href="#" class="logo" aria-label="NMP home">NMP</a>
     <nav class="nav-links" aria-label="Primary">
@@ -27,7 +26,6 @@
     </a>
   </header>
 
-  <!-- HERO -->
   <main class="hero" id="product">
     <div class="hero-copy">
       <p class="eyebrow">LOCAL-FIRST INTELLIGENCE</p>
@@ -42,7 +40,6 @@
     </div>
 
     <div class="hero-visual" aria-hidden="false">
-      <!-- connector lines -->
       <svg class="wires" viewBox="0 0 800 560" preserveAspectRatio="none" aria-hidden="true">
         <path d="M294 60 V50 Q294 35 309 35 H427"/>
         <path d="M427 35 H660 Q668 35 668 43 V92" class="w2"/>
@@ -54,7 +51,6 @@
         <rect x="551" y="523" width="8" height="8"/>
       </svg>
 
-      <!-- DESKTOP WINDOW -->
       <div class="window" role="img" aria-label="NMP desktop app preview">
         <div class="win-bar">
           <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
@@ -109,43 +105,115 @@
         </div>
       </div>
 
-      <!-- PHONE -->
-      <div class="phone" role="img" aria-label="NMP mobile app preview">
-        <div class="phone-screen">
-          <div class="status-bar">
-            <span id="clock">9:41</span>
-            <span class="icons">
-              <svg viewBox="0 0 18 12" width="15" height="10"><rect x="0" y="8" width="3" height="4" rx=".6"/><rect x="5" y="5.5" width="3" height="6.5" rx=".6"/><rect x="10" y="3" width="3" height="9" rx=".6"/><rect x="15" y="0" width="3" height="12" rx=".6" opacity=".3"/></svg>
-              <svg viewBox="0 0 24 24" width="12" height="12"><path d="M2 9a15 15 0 0120 0M5.5 12.5a10 10 0 0113 0M9 16a5 5 0 016 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
-              <svg viewBox="0 0 26 12" width="20" height="10"><rect x=".5" y=".5" width="21" height="11" rx="3" fill="none" stroke="currentColor" opacity=".5"/><rect x="2" y="2" width="18" height="8" rx="1.8"/><rect x="23" y="4" width="2" height="4" rx="1" opacity=".5"/></svg>
-            </span>
-          </div>
-          <div class="phone-head"><span class="p-logo">NMP</span>
-            <svg viewBox="0 0 24 24" class="burger"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
-          </div>
-          <h4>Your agent.<br>On the go.</h4>
-          <div class="p-input"><span>What do you want to do?</span>
-            <svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
-          </div>
-          <div class="p-card">
-            <span class="ic"><svg viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg></span>
-            <span>Scan &amp; organize<br>my documents</span>
-          </div>
-          <div class="p-card">
-            <span class="ic"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 10h16M9 3v4M15 3v4M8 14h3"/></svg></span>
-            <span>Plan my day</span>
-          </div>
-          <div class="tabbar">
-            <span class="on"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8v10h-6v-6H9v6H3z" fill="currentColor" stroke="none"/></svg>Home</span>
-            <span><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3"/><circle cx="5" cy="17" r="2.5"/><circle cx="19" cy="17" r="2.5"/><path d="M10 10l-3.5 5M14 10l3.5 5"/></svg>Agents</span>
-            <span><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/></svg>More</span>
+      <div class="phone-stage" id="phoneStage">
+        <div class="phone-shadow" aria-hidden="true"></div>
+        <div class="phone" id="phone" data-theme="light" data-frame="titanium">
+          <i class="slab" style="--i:1"></i><i class="slab" style="--i:2"></i><i class="slab" style="--i:3"></i>
+          <i class="slab" style="--i:4"></i><i class="slab" style="--i:5"></i><i class="slab" style="--i:6"></i>
+          <i class="slab" style="--i:7"></i><i class="slab" style="--i:8"></i>
+          <span class="btn-side b1"></span><span class="btn-side b2"></span><span class="btn-side b3"></span>
+          <div class="phone-face" role="img" aria-label="NMP mobile app preview">
+            <div class="phone-screen" id="phoneScreen">
+              <div class="island"></div>
+              <div class="status-bar">
+                <span id="clock">9:41</span>
+                <span class="icons">
+                  <svg viewBox="0 0 18 12" width="15" height="10"><rect x="0" y="8" width="3" height="4" rx=".6"/><rect x="5" y="5.5" width="3" height="6.5" rx=".6"/><rect x="10" y="3" width="3" height="9" rx=".6"/><rect x="15" y="0" width="3" height="12" rx=".6" opacity=".3"/></svg>
+                  <svg viewBox="0 0 24 24" width="12" height="12"><path d="M2 9a15 15 0 0120 0M5.5 12.5a10 10 0 0113 0M9 16a5 5 0 016 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+                  <svg viewBox="0 0 26 12" width="20" height="10"><rect x=".5" y=".5" width="21" height="11" rx="3" fill="none" stroke="currentColor" opacity=".5"/><rect x="2" y="2" width="18" height="8" rx="1.8"/><rect x="23" y="4" width="2" height="4" rx="1" opacity=".5"/></svg>
+                </span>
+              </div>
+              <div class="phone-head"><span class="p-logo">NMP</span>
+                <svg viewBox="0 0 24 24" class="burger"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+              </div>
+              <div class="p-body" id="pBody"></div>
+              <div class="tabbar">
+                <span class="on"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8v10h-6v-6H9v6H3z" fill="currentColor" stroke="none"/></svg>Home</span>
+                <span><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3"/><circle cx="5" cy="17" r="2.5"/><circle cx="19" cy="17" r="2.5"/><path d="M10 10l-3.5 5M14 10l3.5 5"/></svg>Agents</span>
+                <span><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/></svg>More</span>
+              </div>
+              <div class="home-bar"></div>
+              <div class="glare"></div>
+            </div>
           </div>
         </div>
       </div>
     </div>
   </main>
 
-  <!-- FEATURES -->
+  <section class="split" id="architecture">
+    <div class="split-visual" aria-hidden="true">
+      <svg class="arch" viewBox="0 0 640 520" preserveAspectRatio="xMidYMid meet">
+        <defs>
+          <linearGradient id="g-dev" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#f4ede3"/>
+            <stop offset="1" stop-color="#e6dccb"/>
+          </linearGradient>
+        </defs>
+
+        <path class="wire" d="M320 96 V132"/>
+        <path class="wire" d="M320 232 V268"/>
+        <path class="wire" d="M320 368 V404"/>
+
+        <rect class="node-box" x="180" y="40" width="280" height="56" rx="10"/>
+        <text class="node-label" x="320" y="66" text-anchor="middle">YOUR DEVICE</text>
+        <text class="node-sub" x="320" y="84" text-anchor="middle">files · data · context</text>
+
+        <rect class="node-box" x="180" y="132" width="280" height="100" rx="10" fill="url(#g-dev)"/>
+        <text class="node-label" x="320" y="164" text-anchor="middle">THE AGENT</text>
+        <text class="node-sub" x="320" y="184" text-anchor="middle">reasons · plans · acts</text>
+        <circle class="pulse" cx="320" cy="206" r="4"/>
+
+        <rect class="node-box" x="180" y="268" width="280" height="100" rx="10"/>
+        <text class="node-label" x="320" y="300" text-anchor="middle">YOUR TOOLS</text>
+        <text class="node-sub" x="320" y="320" text-anchor="middle">apps · APIs · workflows</text>
+
+        <rect class="node-box dotted" x="180" y="404" width="280" height="76" rx="10"/>
+        <text class="node-label" x="320" y="434" text-anchor="middle">OPTIONAL CLOUD</text>
+        <text class="node-sub" x="320" y="454" text-anchor="middle">only when you allow it</text>
+      </svg>
+    </div>
+
+    <div class="split-copy">
+      <p class="eyebrow">THE ARCHITECTURE</p>
+      <h2>Local-first,<br>by design.</h2>
+      <p class="split-lead">Your data never leaves the device unless you decide it should. The agent runs where the context lives — inside your files, your apps, your day.</p>
+
+      <ol class="steps">
+        <li>
+          <span class="step-n">01</span>
+          <div>
+            <b>Everything starts on your device.</b>
+            <p>Files, notes, calendars and messages stay exactly where they are. No upload, no index in the cloud.</p>
+          </div>
+        </li>
+        <li>
+          <span class="step-n">02</span>
+          <div>
+            <b>The agent reasons locally.</b>
+            <p>A small, capable model plans the next step and decides which tool to reach for — on your machine.</p>
+          </div>
+        </li>
+        <li>
+          <span class="step-n">03</span>
+          <div>
+            <b>Actions happen in your tools.</b>
+            <p>Rename, draft, schedule, summarize. Every action is scoped, visible and reversible.</p>
+          </div>
+        </li>
+        <li>
+          <span class="step-n">04</span>
+          <div>
+            <b>The cloud is optional.</b>
+            <p>Reach for it only when a task needs more. You approve each call. Nothing leaves silently.</p>
+          </div>
+        </li>
+      </ol>
+
+      <a href="#capabilities" class="link-underline">See how a task moves through the system</a>
+    </div>
+  </section>
+
   <section class="features" id="capabilities">
     <article class="feat">
       <svg class="f-ic" viewBox="0 0 32 32"><ellipse cx="16" cy="7" rx="11" ry="4"/><path d="M5 7v9c0 2.2 4.9 4 11 4s11-1.8 11-4V7"/><path d="M5 16v9c0 2.2 4.9 4 11 4s11-1.8 11-4v-9"/></svg>
@@ -164,7 +232,6 @@
     </article>
   </section>
 
-  <!-- FOOTER STRIP -->
   <footer class="strip">
     <p><span class="mono-strong">NMP</span><span class="sep">—</span><span class="mono">Modular AI for a more capable you.</span></p>
     <a href="#capabilities" class="scroll" id="scrollHint">Scroll to explore
@@ -172,6 +239,9 @@
     </a>
   </footer>
 </div>
+<button class="studio-toggle" id="studioToggle" type="button" aria-expanded="false" aria-controls="studio">
+  <svg viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg>Phone studio
+</button>
 <script src="script.js"></script>
 </body>
 </html>
